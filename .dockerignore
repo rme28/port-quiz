@@ -1,0 +1,5 @@
+.git
+data
+legacy
+node_modules
+*.md

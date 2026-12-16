@@ -1,0 +1,14 @@
+{
+  "name": "port-quiz",
+  "version": "2.0.0",
+  "description": "Quiz multijoueur pour réviser les ports réseau",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT"
+}
