@@ -9,9 +9,10 @@ const { DatabaseSync } = require('node:sqlite');
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const ADMIN_USERS = (process.env.ADMIN_USERS || '')
-  .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+const ROOT_PASSWORD = process.env.ROOT_PASSWORD || '';
 const SESSION_DAYS = 30;
+const PROTOCOLS = ['TCP', 'UDP', 'TCP/UDP'];
+const ROLES = ['user', 'admin', 'root'];
 
 /* ------------------------------------------------------------------ */
 /* Base de donnees                                                     */
@@ -54,27 +55,50 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS scores_user ON scores(user_id);
 `);
 
-if (db.prepare('SELECT COUNT(*) n FROM ports').get().n === 0) {
-  const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'ports.seed.json'), 'utf8'));
-  const ins = db.prepare('INSERT INTO ports (port, label) VALUES (?, ?)');
-  for (const [p, label] of Object.entries(seed)) ins.run(Number(p), label);
+/* Migrations des bases creees par la premiere version */
+const columns = table => db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+if (!columns('users').includes('role')) db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+const SEED = JSON.parse(fs.readFileSync(path.join(__dirname, 'ports.seed.json'), 'utf8'));
+if (!columns('ports').includes('protocol')) {
+  db.exec("ALTER TABLE ports ADD COLUMN protocol TEXT NOT NULL DEFAULT 'TCP'");
+  const set = db.prepare('UPDATE ports SET protocol = ? WHERE port = ?');
+  for (const p of SEED) set.run(p.protocol, p.port);
 }
+
+function seedPorts() {
+  db.exec('DELETE FROM ports');
+  const ins = db.prepare('INSERT INTO ports (port, label, protocol) VALUES (?, ?, ?)');
+  for (const p of SEED) ins.run(p.port, p.label, p.protocol);
+}
+if (db.prepare('SELECT COUNT(*) n FROM ports').get().n === 0) seedPorts();
 
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
-  insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, created_at) VALUES (?, ?, ?, ?, ?)'),
+  insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   updateLook: db.prepare('UPDATE users SET avatar = ?, color = ? WHERE id = ?'),
+  updateRole: db.prepare('UPDATE users SET role = ? WHERE id = ?'),
+  updatePass: db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?'),
+  deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+  listUsers: db.prepare(`
+    SELECT u.username, u.avatar, u.color, u.role, u.created_at,
+      (SELECT COUNT(*) FROM scores s WHERE s.user_id = u.id) AS games
+    FROM users u ORDER BY u.role = 'root' DESC, u.created_at ASC`),
   insertSession: db.prepare('INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)'),
   session: db.prepare('SELECT user_id, expires_at FROM sessions WHERE token = ?'),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
+  deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
   purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
-  ports: db.prepare('SELECT port, label FROM ports ORDER BY port'),
-  portGet: db.prepare('SELECT port, label FROM ports WHERE port = ?'),
-  portUpsert: db.prepare('INSERT INTO ports (port, label) VALUES (?, ?) ON CONFLICT(port) DO UPDATE SET label = excluded.label'),
+  ports: db.prepare('SELECT port, label, protocol FROM ports ORDER BY port'),
+  portGet: db.prepare('SELECT port, label, protocol FROM ports WHERE port = ?'),
+  portInsert: db.prepare('INSERT INTO ports (port, label, protocol) VALUES (?, ?, ?)'),
+  portUpdate: db.prepare('UPDATE ports SET port = ?, label = ?, protocol = ? WHERE port = ?'),
   portDelete: db.prepare('DELETE FROM ports WHERE port = ?'),
   insertScore: db.prepare(`INSERT INTO scores (user_id, mode, score, correct, total, best_combo, duration_ms, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+  deleteScoresMode: db.prepare('DELETE FROM scores WHERE mode = ?'),
+  deleteScoresAll: db.prepare('DELETE FROM scores'),
+  deleteScoresUser: db.prepare('DELETE FROM scores WHERE user_id = ?'),
   board: db.prepare(`
     SELECT u.username, u.avatar, u.color, MAX(s.score) AS score, COUNT(*) AS games
     FROM scores s JOIN users u ON u.id = s.user_id
@@ -104,7 +128,7 @@ const q = {
 
 const AVATARS = ['anchor', 'terminal', 'server', 'router', 'satellite', 'shield', 'key', 'bolt',
   'rocket', 'ghost', 'crown', 'planet', 'flame', 'compass', 'cube', 'chip', 'wave', 'cat', 'bug', 'skull'];
-const COLORS = ['#ff5f1f', '#f2b134', '#e5484d', '#2fa37c', '#3d8bd9', '#8e6cd8', '#e0629a', '#22b8c7', '#c9d1d9', '#7bc043'];
+const COLORS = ['#ff7a1a', '#f5b82e', '#ef5350', '#35b872', '#3d8fe0', '#9166e0', '#e25d9c', '#1fb5c4', '#c8ced6', '#7cbf3a'];
 
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
@@ -118,20 +142,42 @@ function checkPassword(pw, stored) {
   return crypto.timingSafeEqual(hash, Buffer.from(hashHex, 'hex'));
 }
 
+/* Compte super administrateur, cree ou mis a jour au demarrage */
+if (ROOT_PASSWORD) {
+  const root = q.userByName.get('root');
+  if (!root) q.insertUser.run('root', hashPassword(ROOT_PASSWORD), 'crown', '#f5b82e', 'root', Date.now());
+  else {
+    if (!checkPassword(ROOT_PASSWORD, root.pass_hash)) q.updatePass.run(hashPassword(ROOT_PASSWORD), root.id);
+    if (root.role !== 'root') q.updateRole.run('root', root.id);
+  }
+} else {
+  console.warn('ROOT_PASSWORD non défini : le compte root n\'est pas créé.');
+}
+
 function publicUser(u) {
   return {
     username: u.username,
     avatar: u.avatar,
     color: u.color,
-    admin: ADMIN_USERS.includes(u.username.toLowerCase()),
+    role: u.role,
+    admin: u.role === 'admin' || u.role === 'root',
+    root: u.role === 'root',
   };
+}
+
+function statsOf(userId) {
+  const stats = {};
+  for (const r of q.userStats.all(userId)) stats[r.mode] = r;
+  return stats;
 }
 
 function parseCookies(req) {
   const out = {};
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* cookie illisible */ }
+    }
   }
   return out;
 }
@@ -160,7 +206,6 @@ function currentUser(req) {
   return q.userById.get(s.user_id) || null;
 }
 
-/* Limiteur simple pour les tentatives de connexion */
 const attempts = new Map();
 function rateLimited(req, key, max, windowMs) {
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
@@ -175,6 +220,27 @@ function rateLimited(req, key, max, windowMs) {
   return entry.n > max;
 }
 
+function checkUsername(name) {
+  if (!/^[A-Za-z0-9_.-]{3,16}$/.test(name)) throw new HttpError(400, 'Pseudo : 3 à 16 caractères (lettres, chiffres, point, tiret bas)');
+  if (name.toLowerCase() === 'root') throw new HttpError(400, 'Ce pseudo est réservé');
+  if (q.userByName.get(name)) throw new HttpError(409, 'Ce pseudo est déjà pris');
+}
+
+function checkPasswordRules(pw) {
+  if (pw.length < 6 || pw.length > 128) throw new HttpError(400, 'Mot de passe : 6 caractères minimum');
+}
+
+/* ------------------------------------------------------------------ */
+/* Temps reel (Server-Sent Events)                                     */
+/* ------------------------------------------------------------------ */
+
+const listeners = new Set();
+function broadcast(type, data = {}) {
+  const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of listeners) res.write(msg);
+}
+setInterval(() => { for (const res of listeners) res.write(': ping\n\n'); }, 25e3).unref();
+
 /* ------------------------------------------------------------------ */
 /* Moteur de jeu (cote serveur, les scores ne peuvent pas etre forges) */
 /* ------------------------------------------------------------------ */
@@ -185,6 +251,7 @@ const MODES = {
   chrono: { lives: 0, duration: 120e3 },
 };
 const CHRONO_PENALTY = 5e3;
+const PROTO_CHOICES = ['TCP', 'UDP', 'TCP/UDP'];
 const games = new Map();
 
 function shuffle(arr) {
@@ -199,13 +266,16 @@ function shuffle(arr) {
 function portRange(p) {
   if (p < 100) return 'Port bien connu, inférieur à 100';
   if (p < 1024) return 'Port système, entre 100 et 1023';
-  return 'Port enregistré, au dessus de 1023';
+  return 'Port enregistré, 1024 ou plus';
 }
 
 function buildQuestion(game) {
   if (game.queue.length === 0) game.queue = shuffle(game.pool);
   const target = game.queue.pop();
-  const kind = (game.pool.length >= 4 && crypto.randomInt(100) < 40) ? 'pick' : 'type';
+  const roll = crypto.randomInt(100);
+  let kind = 'type';
+  if (game.pool.length >= 4 && roll < 35) kind = 'pick';
+  else if (roll >= 82) kind = 'proto';
   const qn = { kind, target, issuedAt: Date.now(), hinted: false };
   if (kind === 'pick') {
     const others = shuffle(game.pool.filter(p => p.port !== target.port)).slice(0, 3);
@@ -219,10 +289,17 @@ function buildQuestion(game) {
 function publicQuestion(game) {
   const c = game.current;
   const out = { n: game.index, kind: c.kind };
-  if (c.kind === 'type') out.label = c.target.label;
-  else {
+  if (c.kind === 'type') {
+    out.label = c.target.label;
+    out.protocol = c.target.protocol;
+  } else if (c.kind === 'pick') {
     out.port = c.target.port;
+    out.protocol = c.target.protocol;
     out.options = c.options.map(o => o.label);
+  } else {
+    out.port = c.target.port;
+    out.label = c.target.label;
+    out.options = PROTO_CHOICES;
   }
   return out;
 }
@@ -246,6 +323,7 @@ function gameState(game) {
     correct: game.correct,
     answered: game.answered,
     lives: game.lives,
+    maxLives: MODES[game.mode].lives,
     total: game.mode === 'chrono' ? null : game.pool.length,
   };
   if (game.mode === 'chrono') out.remainingMs = Math.max(0, game.deadline - Date.now());
@@ -263,10 +341,12 @@ function finishGame(game) {
     game.score += bonus;
   }
   const duration = now - game.startedAt;
+  if (!q.userById.get(game.userId)) return { mode: game.mode, score: game.score, mistakes: [] };
   const prevBest = q.bestOf.get(game.userId, game.mode, 0).best;
   const prevTop = q.top.get(game.mode, 0);
   q.insertScore.run(game.userId, game.mode, game.score, game.correct, game.answered, game.bestStreak, duration, now);
   const rank = q.rankAbove.get(game.mode, 0, game.score).n + 1;
+  const worldRecord = game.score > 0 && (!prevTop || game.score > prevTop.score);
   game.result = {
     mode: game.mode,
     score: game.score,
@@ -277,14 +357,15 @@ function finishGame(game) {
     livesBonus: bonus,
     personalBest: prevBest === null || game.score > prevBest,
     previousBest: prevBest,
-    worldRecord: game.score > 0 && (!prevTop || game.score > prevTop.score),
+    worldRecord,
     rank,
     mistakes: game.mistakes,
   };
+  const u = q.userById.get(game.userId);
+  broadcast('scores', { mode: game.mode, username: u.username, score: game.score, record: worldRecord });
   return game.result;
 }
 
-/* Nettoyage periodique des parties abandonnees et des sessions expirees */
 setInterval(() => {
   const now = Date.now();
   for (const [id, g] of games) if (now - g.touchedAt > 30 * 60e3) games.delete(id);
@@ -297,12 +378,11 @@ setInterval(() => {
 /* ------------------------------------------------------------------ */
 
 function send(res, status, body) {
-  const data = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  res.end(data);
+  res.end(JSON.stringify(body));
 }
 
 class HttpError extends Error {
@@ -339,6 +419,12 @@ function requireAdmin(req) {
   return u;
 }
 
+function requireRoot(req) {
+  const u = requireUser(req);
+  if (u.role !== 'root') throw new HttpError(403, 'Réservé au super administrateur');
+  return u;
+}
+
 function since(period) {
   if (period !== 'week') return 0;
   return Date.now() - 7 * 86400e3;
@@ -349,25 +435,40 @@ function validLook(avatar, color) {
   if (!COLORS.includes(color)) throw new HttpError(400, 'Couleur inconnue');
 }
 
+function validPort(body) {
+  const p = Number(body.port);
+  const label = String(body.label || '').trim();
+  const protocol = String(body.protocol || '');
+  if (!Number.isInteger(p) || p < 1 || p > 65535) throw new HttpError(400, 'Le port doit être compris entre 1 et 65535');
+  if (!label || label.length > 120) throw new HttpError(400, 'Le nom du service est vide ou trop long');
+  if (!PROTOCOLS.includes(protocol)) throw new HttpError(400, 'Protocole inconnu');
+  return { port: p, label, protocol };
+}
+
+function targetUser(name) {
+  const u = q.userByName.get(String(name || ''));
+  if (!u) throw new HttpError(404, 'Joueur introuvable');
+  if (u.role === 'root') throw new HttpError(403, 'Le compte root ne peut pas être modifié ici');
+  return u;
+}
+
 const routes = {
   'GET /api/me': (req) => {
     const u = currentUser(req);
     if (!u) return { user: null };
-    const stats = {};
-    for (const r of q.userStats.all(u.id)) stats[r.mode] = r;
-    return { user: publicUser(u), stats };
+    return { user: publicUser(u), stats: statsOf(u.id) };
   },
 
   'POST /api/register': async (req, res) => {
     if (rateLimited(req, 'register', 10, 3600e3)) throw new HttpError(429, 'Trop de comptes créés, réessaie plus tard');
     const { username = '', password = '', avatar, color } = await readJson(req);
     const name = String(username).trim();
-    if (!/^[A-Za-z0-9_.-]{3,16}$/.test(name)) throw new HttpError(400, 'Pseudo : 3 à 16 caractères (lettres, chiffres, . _ -)');
-    if (String(password).length < 6 || String(password).length > 128) throw new HttpError(400, 'Mot de passe : 6 caractères minimum');
+    checkUsername(name);
+    checkPasswordRules(String(password));
     validLook(avatar, color);
-    if (q.userByName.get(name)) throw new HttpError(409, 'Ce pseudo est déjà pris');
-    const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, Date.now());
+    const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, 'user', Date.now());
     openSession(req, res, Number(r.lastInsertRowid));
+    broadcast('players');
     return { user: publicUser(q.userById.get(Number(r.lastInsertRowid))), stats: {} };
   },
 
@@ -377,9 +478,7 @@ const routes = {
     const u = q.userByName.get(String(username).trim());
     if (!u || !checkPassword(String(password), u.pass_hash)) throw new HttpError(401, 'Pseudo ou mot de passe incorrect');
     openSession(req, res, u.id);
-    const stats = {};
-    for (const r of q.userStats.all(u.id)) stats[r.mode] = r;
-    return { user: publicUser(u), stats };
+    return { user: publicUser(u), stats: statsOf(u.id) };
   },
 
   'POST /api/logout': (req, res) => {
@@ -394,33 +493,47 @@ const routes = {
     const { avatar, color } = await readJson(req);
     validLook(avatar, color);
     q.updateLook.run(avatar, color, u.id);
+    broadcast('scores', {});
     return { user: publicUser(q.userById.get(u.id)) };
   },
 
+  /* ---- Ports ---- */
+
   'GET /api/ports': () => ({ ports: q.ports.all() }),
 
-  'PUT /api/ports': async (req) => {
-    requireAdmin(req);
-    const { port, label, previous } = await readJson(req);
-    const p = Number(port);
-    const text = String(label || '').trim();
-    if (!Number.isInteger(p) || p < 1 || p > 65535) throw new HttpError(400, 'Le port doit être compris entre 1 et 65535');
-    if (!text || text.length > 120) throw new HttpError(400, 'Description vide ou trop longue');
-    if (previous !== undefined && Number(previous) !== p) {
-      if (q.portGet.get(p)) throw new HttpError(409, `Le port ${p} existe déjà`);
-      q.portDelete.run(Number(previous));
-    }
-    q.portUpsert.run(p, text);
+  'POST /api/ports': async (req) => {
+    const u = requireAdmin(req);
+    const p = validPort(await readJson(req));
+    if (q.portGet.get(p.port)) throw new HttpError(409, `Le port ${p.port} existe déjà`);
+    q.portInsert.run(p.port, p.label, p.protocol);
+    broadcast('ports', { by: u.username, action: 'add', port: p.port, label: p.label });
+    return { ports: q.ports.all() };
+  },
+
+  'PATCH /api/ports': async (req) => {
+    const u = requireAdmin(req);
+    const body = await readJson(req);
+    const previous = Number(body.previous);
+    if (!q.portGet.get(previous)) throw new HttpError(404, 'Port introuvable');
+    const p = validPort(body);
+    if (p.port !== previous && q.portGet.get(p.port)) throw new HttpError(409, `Le port ${p.port} existe déjà`);
+    q.portUpdate.run(p.port, p.label, p.protocol, previous);
+    broadcast('ports', { by: u.username, action: 'edit', port: p.port, label: p.label });
     return { ports: q.ports.all() };
   },
 
   'DELETE /api/ports': async (req) => {
-    requireAdmin(req);
+    const u = requireAdmin(req);
     const { port } = await readJson(req);
+    const p = q.portGet.get(Number(port));
+    if (!p) throw new HttpError(404, 'Port introuvable');
     if (q.ports.all().length <= 4) throw new HttpError(400, 'Il faut garder au moins 4 ports');
-    q.portDelete.run(Number(port));
+    q.portDelete.run(p.port);
+    broadcast('ports', { by: u.username, action: 'delete', port: p.port, label: p.label });
     return { ports: q.ports.all() };
   },
+
+  /* ---- Classement ---- */
 
   'GET /api/leaderboard': (req, res, url) => {
     const mode = url.searchParams.get('mode');
@@ -444,6 +557,74 @@ const routes = {
     }
     return { modes, ...q.counts.get(), ports: q.ports.all().length };
   },
+
+  /* ---- Super administration ---- */
+
+  'GET /api/admin/users': (req) => {
+    requireRoot(req);
+    return { users: q.listUsers.all() };
+  },
+
+  'POST /api/admin/users': async (req) => {
+    requireRoot(req);
+    const { username = '', password = '', role = 'user' } = await readJson(req);
+    const name = String(username).trim();
+    checkUsername(name);
+    checkPasswordRules(String(password));
+    if (!['user', 'admin'].includes(role)) throw new HttpError(400, 'Rôle inconnu');
+    const avatar = AVATARS[crypto.randomInt(AVATARS.length)];
+    const color = COLORS[crypto.randomInt(COLORS.length)];
+    q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, Date.now());
+    broadcast('players');
+    return { users: q.listUsers.all() };
+  },
+
+  'PATCH /api/admin/users': async (req) => {
+    requireRoot(req);
+    const { username, role, password } = await readJson(req);
+    const u = targetUser(username);
+    if (role !== undefined) {
+      if (!['user', 'admin'].includes(role)) throw new HttpError(400, 'Rôle inconnu');
+      q.updateRole.run(role, u.id);
+    }
+    if (password !== undefined) {
+      checkPasswordRules(String(password));
+      q.updatePass.run(hashPassword(String(password)), u.id);
+      q.deleteUserSessions.run(u.id);
+    }
+    return { users: q.listUsers.all() };
+  },
+
+  'DELETE /api/admin/users': async (req) => {
+    requireRoot(req);
+    const { username } = await readJson(req);
+    const u = targetUser(username);
+    for (const [id, g] of games) if (g.userId === u.id) games.delete(id);
+    q.deleteUser.run(u.id);
+    broadcast('scores', {});
+    broadcast('players');
+    return { users: q.listUsers.all() };
+  },
+
+  'POST /api/admin/reset-scores': async (req) => {
+    requireRoot(req);
+    const { mode, username } = await readJson(req);
+    if (username) q.deleteScoresUser.run(targetUser(username).id);
+    else if (mode === 'all') q.deleteScoresAll.run();
+    else if (MODES[mode]) q.deleteScoresMode.run(mode);
+    else throw new HttpError(400, 'Mode inconnu');
+    broadcast('scores', { reset: true });
+    return { users: q.listUsers.all(), ...q.counts.get() };
+  },
+
+  'POST /api/admin/reset-ports': (req) => {
+    const u = requireRoot(req);
+    seedPorts();
+    broadcast('ports', { by: u.username, action: 'reset' });
+    return { ports: q.ports.all() };
+  },
+
+  /* ---- Partie ---- */
 
   'POST /api/game/start': async (req) => {
     const u = requireUser(req);
@@ -478,6 +659,10 @@ const routes = {
     c.hinted = true;
     game.touchedAt = Date.now();
     if (c.kind === 'type') return { hint: portRange(c.target.port) };
+    if (c.kind === 'proto') {
+      const wrong = PROTO_CHOICES.map((p, i) => (p === c.target.protocol ? -1 : i)).filter(i => i >= 0);
+      return { remove: shuffle(wrong).slice(0, 1) };
+    }
     const wrong = c.options.map((o, i) => (o.port === c.target.port ? -1 : i)).filter(i => i >= 0);
     return { remove: shuffle(wrong).slice(0, 2) };
   },
@@ -497,13 +682,21 @@ const routes = {
     const c = game.current;
     let ok;
     let given;
+    let expected;
     if (c.kind === 'type') {
       given = String(answer ?? '').trim();
       ok = /^\d{1,5}$/.test(given) && Number(given) === c.target.port;
-    } else {
+      expected = { port: c.target.port, protocol: c.target.protocol };
+    } else if (c.kind === 'pick') {
       const idx = Number(answer);
       given = c.options[idx] ? c.options[idx].label : '';
-      ok = c.options[idx] && c.options[idx].port === c.target.port;
+      ok = !!c.options[idx] && c.options[idx].port === c.target.port;
+      expected = { index: c.options.findIndex(o => o.port === c.target.port), label: c.target.label, protocol: c.target.protocol };
+    } else {
+      const idx = Number(answer);
+      given = PROTO_CHOICES[idx] || '';
+      ok = given === c.target.protocol;
+      expected = { index: PROTO_CHOICES.indexOf(c.target.protocol), protocol: c.target.protocol };
     }
 
     game.answered += 1;
@@ -511,24 +704,19 @@ const routes = {
     let speed = 0;
     if (ok) {
       speed = speedBonus(now - c.issuedAt);
-      const mult = multiplier(game.streak);
-      gained = Math.round((100 + speed) * mult * (c.hinted ? 0.5 : 1));
+      gained = Math.round((100 + speed) * multiplier(game.streak) * (c.hinted ? 0.5 : 1));
       game.score += gained;
       game.correct += 1;
       game.streak += 1;
       game.bestStreak = Math.max(game.bestStreak, game.streak);
     } else {
       game.streak = 0;
-      game.mistakes.push({ port: c.target.port, label: c.target.label, given, kind: c.kind });
+      game.mistakes.push({ port: c.target.port, label: c.target.label, protocol: c.target.protocol, given, kind: c.kind });
       if (game.mode === 'chrono') game.deadline -= CHRONO_PENALTY;
       else game.lives -= 1;
     }
 
-    const expected = c.kind === 'type'
-      ? { port: c.target.port }
-      : { index: c.options.findIndex(o => o.port === c.target.port), label: c.target.label };
-
-    const out = { correct: !!ok, gained, speed, hinted: c.hinted, expected, penaltyMs: !ok && game.mode === 'chrono' ? CHRONO_PENALTY : 0 };
+    const out = { correct: ok, gained, speed, hinted: c.hinted, expected, penaltyMs: !ok && game.mode === 'chrono' ? CHRONO_PENALTY : 0 };
     const exhausted = game.mode !== 'chrono' && game.answered >= game.pool.length;
     if ((game.mode !== 'chrono' && game.lives <= 0) || exhausted || (game.mode === 'chrono' && Date.now() > game.deadline)) {
       out.finished = true;
@@ -559,7 +747,10 @@ const routes = {
   },
 };
 
-/* Fichiers statiques */
+/* ------------------------------------------------------------------ */
+/* Fichiers statiques                                                  */
+/* ------------------------------------------------------------------ */
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -568,7 +759,6 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.ico': 'image/x-icon',
   '.png': 'image/png',
-  '.webmanifest': 'application/manifest+json',
 };
 
 /* index.html est servi avec une empreinte des fichiers pour forcer la mise a jour du cache */
@@ -610,12 +800,27 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/healthz') { res.writeHead(200); return res.end('ok'); }
 
+  if (url.pathname === '/api/events' && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write('retry: 3000\n\n');
+    listeners.add(res);
+    req.on('close', () => listeners.delete(res));
+    return;
+  }
+
   if (url.pathname.startsWith('/api/')) {
     const handler = routes[`${req.method} ${url.pathname}`];
     if (!handler) return send(res, 404, { error: 'Route inconnue' });
     if (req.method !== 'GET') {
       const origin = req.headers.origin;
-      if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Origine refusée' });
+      try {
+        if (origin && new URL(origin).host !== req.headers.host) return send(res, 403, { error: 'Origine refusée' });
+      } catch { return send(res, 403, { error: 'Origine refusée' }); }
     }
     try {
       const body = await handler(req, res, url);
@@ -636,6 +841,7 @@ server.listen(PORT, () => {
 });
 
 function shutdown() {
+  for (const res of listeners) res.end();
   server.close(() => { db.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 3000).unref();
 }

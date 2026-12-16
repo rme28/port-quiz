@@ -13,20 +13,21 @@ function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 const fmt = n => Number(n || 0).toLocaleString('fr-FR');
-const pad = (n, l) => String(n).padStart(l, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const plural = (n, word) => `${fmt(n)} ${word}${n > 1 ? 's' : ''}`;
+const dateFr = ts => new Date(ts).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
 
 function ago(ts) {
   const d = Math.floor((Date.now() - ts) / 86400e3);
   if (d <= 0) return "aujourd'hui";
   if (d === 1) return 'hier';
-  if (d < 30) return `il y a ${d} j`;
-  return new Date(ts).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+  if (d < 30) return `il y a ${d} jours`;
+  return `le ${dateFr(ts)}`;
 }
 
 function clock(ms) {
   const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 60)}:${pad(s % 60, 2)}`;
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 async function api(method, url, body) {
@@ -46,14 +47,15 @@ async function api(method, url, body) {
   return data;
 }
 
-function toast(msg, err = false) {
+function toast(msg, opts = {}) {
   const t = document.createElement('div');
-  t.className = 'toast' + (err ? ' err' : '');
-  t.textContent = msg;
+  t.className = 'toast' + (opts.error ? ' err' : '');
+  t.innerHTML = (opts.user ? avatar(opts.user) : '') + `<span>${esc(msg)}</span>`;
   $('#toasts').append(t);
-  setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; }, 2800);
-  setTimeout(() => t.remove(), 3200);
+  setTimeout(() => { t.style.transition = 'opacity .3s, transform .3s'; t.style.opacity = '0'; t.style.transform = 'translateY(-8px)'; }, opts.long ? 4200 : 2800);
+  setTimeout(() => t.remove(), opts.long ? 4600 : 3200);
 }
+const toastError = msg => toast(msg, { error: true });
 
 function avatar(user, size) {
   const glyph = window.AVATARS[user.avatar] || window.AVATARS.anchor;
@@ -61,29 +63,50 @@ function avatar(user, size) {
   return `<span class="avatar" style="--c:${esc(user.color)};${s}"><svg viewBox="0 0 24 24">${glyph}</svg></span>`;
 }
 
+function protoBadges(p) {
+  if (!p) return '';
+  const parts = p === 'TCP/UDP' ? ['TCP', 'UDP'] : [p];
+  return `<span class="proto">${parts.map(x => `<span class="${x.toLowerCase()}">${x}</span>`).join('')}</span>`;
+}
+const protoText = p => (p === 'TCP/UDP' ? 'TCP et UDP' : p);
+
 function countUp(el, from, to, dur = 600) {
   if (reducedMotion || from === to || dur <= 0) { el.textContent = fmt(to); return; }
   const t0 = performance.now();
   const step = t => {
     const k = Math.min(1, (t - t0) / dur);
-    const e = 1 - Math.pow(1 - k, 3);
-    el.textContent = fmt(Math.round(from + (to - from) * e));
+    el.textContent = fmt(Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3))));
     if (k < 1) requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
 
+const svg = (body, attrs = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"') =>
+  `<svg viewBox="0 0 24 24" ${attrs}>${body}</svg>`;
+
 const ICONS = {
-  soundOn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
-  soundOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M16 10l5 5M21 10l-5 5"/></svg>',
-  logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M9.5 16.5L5 12l4.5-4.5M5 12h10"/></svg>',
-  arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
-  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
-  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  book: '<svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5zM4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5M8 7.5h8M8 11h5"/></svg>',
-  wrench: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4.5 4.5 0 0 0 5.8 5.8l-8.8 8.8a2.3 2.3 0 0 1-3.3-3.3l8.8-8.8a4.5 4.5 0 0 1 5.8-5.8l-3 3 .6 2.1 2.1.6z"/></svg>',
-  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
-  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>',
+  logo: '<svg viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#ff7a1a"/><path d="M8 10h18v11h-4.5v3.5h-9V21H8z" fill="#fff"/><path d="M12 13v3.5M14.5 13v3.5M17 13v3.5M19.5 13v3.5M22 13v3.5" stroke="#ff7a1a" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  heart: svg('<path d="M12 21l-1.5-1.3C5.4 15.1 2 12.1 2 8.4 2 5.4 4.4 3 7.4 3c1.7 0 3.4.8 4.6 2.1C13.2 3.8 14.9 3 16.6 3 19.6 3 22 5.4 22 8.4c0 3.7-3.4 6.7-8.5 11.3z"/>', 'fill="currentColor"'),
+  flame: svg('<path d="M12 22c-4 0-7-2.9-7-6.8 0-3.6 2.7-5.6 3.7-8.6.4 1.8 1.4 2.9 2.5 3.5.2-3.4 1.7-6.1 4.1-7.6-.3 2.9.8 4.8 2.4 6.7 1.3 1.6 1.8 3.3 1.8 5.6C19.5 19 16.3 22 12 22z"/>', 'fill="currentColor"'),
+  stopwatch: svg('<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M12 2.5V6M18.5 6.5l1.5-1.5"/>'),
+  trophy: svg('<path d="M7 4h10v5.5a5 5 0 0 1-10 0z"/><path d="M7 6H4.5v1.2A3.3 3.3 0 0 0 7.5 10.5M17 6h2.5v1.2a3.3 3.3 0 0 1-3 3.3M12 14.5V18M8 21h8M9.5 18h5"/>', 'fill="none" stroke="#f5b82e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'),
+  star: svg('<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>', 'fill="#2fae66"'),
+  flag: svg('<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>', 'fill="none" stroke="#98a2ae" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'),
+  check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"'),
+  cross: svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 'fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"'),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 'fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"'),
+  soundOn: svg('<path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>'),
+  soundOff: svg('<path d="M4 9.5h3.5L12 5v14l-4.5-4.5H4z"/><path d="M16 10l5 5M21 10l-5 5"/>'),
+  logout: svg('<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M9.5 16.5L5 12l4.5-4.5M5 12h10"/>'),
+  back: svg('<path d="M19 12H5M11 6l-6 6 6 6"/>'),
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>'),
+  shield: svg('<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>'),
+  trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  key: svg('<circle cx="8" cy="15.5" r="4"/><path d="M10.9 12.6L20 3.5M16.5 7l2.5 2.5M14 9.5l2 2"/>'),
+  eraser: svg('<path d="M3 3l18 18M10.5 5H20v9.5M18 18H6a2 2 0 0 1-2-2V6"/>'),
+  users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.5 3.3-5.5 6.5-5.5s5.9 2 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .7 3.2 2.5 3.5 5.2"/>'),
 };
 
 /* =================================================================== */
@@ -98,7 +121,7 @@ const Sound = {
     localStorage.setItem('pq_sound', this.on ? 'on' : 'off');
     return this.on;
   },
-  tone(freq, dur, { type = 'square', vol = 0.05, when = 0, to = null } = {}) {
+  tone(freq, dur, { type = 'triangle', vol = 0.06, when = 0, to = null } = {}) {
     if (!this.on) return;
     try {
       this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
@@ -110,25 +133,24 @@ const Sound = {
       o.frequency.setValueAtTime(freq, t);
       if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       o.connect(g).connect(this.ctx.destination);
       o.start(t);
       o.stop(t + dur + 0.02);
     } catch { /* audio indisponible */ }
   },
-  key() { this.tone(1500, 0.03, { vol: 0.015 }); },
-  tick() { this.tone(2400, 0.012, { vol: 0.012 }); },
+  key() { this.tone(900, 0.03, { type: 'sine', vol: 0.03 }); },
   good(combo) {
     const base = 520 * Math.pow(1.06, Math.min(combo, 12));
-    this.tone(base, 0.09, { type: 'triangle', vol: 0.08 });
-    this.tone(base * 1.5, 0.14, { type: 'triangle', vol: 0.08, when: 0.07 });
+    this.tone(base, 0.1, { vol: 0.09 });
+    this.tone(base * 1.5, 0.16, { vol: 0.09, when: 0.08 });
   },
-  bad() { this.tone(200, 0.32, { type: 'sawtooth', vol: 0.05, to: 70 }); },
-  hint() { this.tone(880, 0.08, { type: 'sine', vol: 0.06 }); this.tone(660, 0.1, { type: 'sine', vol: 0.05, when: 0.08 }); },
+  bad() { this.tone(220, 0.3, { type: 'square', vol: 0.04, to: 90 }); },
+  hint() { this.tone(880, 0.08, { type: 'sine' }); this.tone(660, 0.1, { type: 'sine', when: 0.08 }); },
   end(win) {
     const notes = win ? [523, 659, 784, 1047, 1319] : [440, 392, 330];
-    notes.forEach((f, i) => this.tone(f, 0.18, { type: 'triangle', vol: 0.07, when: i * 0.1 }));
+    notes.forEach((f, i) => this.tone(f, 0.2, { vol: 0.08, when: i * 0.1 }));
   },
 };
 
@@ -137,23 +159,25 @@ const Sound = {
 /* =================================================================== */
 
 const MODES = {
-  classic: { code: 'CLS-03', name: 'Classique', short: 'Classique', desc: 'Trois vies, tous les ports y passent. Chaque vie restante rapporte 250 pts.' },
-  sudden: { code: 'SDN-01', name: 'Mort subite', short: 'Mort subite', desc: 'Une seule vie. La moindre erreur coule le navire.' },
-  chrono: { code: 'CHR-120', name: 'Chrono', short: 'Chrono', desc: 'Deux minutes pour en enchaîner un maximum. Une erreur coûte 5 s.' },
+  classic: { name: 'Classique', desc: 'Trois vies, tous les ports y passent. Chaque vie restante rapporte 250 points.' },
+  sudden: { name: 'Mort subite', desc: 'Une seule vie. La moindre erreur met fin à la partie.' },
+  chrono: { name: 'Chrono', desc: 'Deux minutes pour en enchaîner un maximum. Une erreur coûte 5 secondes.' },
 };
+const MODE_KEYS = Object.keys(MODES);
 
 const S = {
   user: null,
   stats: {},
   overview: null,
+  view: null,
   board: { mode: 'classic', period: 'week' },
-  boardTimer: null,
+  timers: [],
   game: null,
-  ports: null,
+  ports: [],
+  events: null,
 };
 
 let keyHandler = null;
-function onKeys(fn) { keyHandler = fn; }
 document.addEventListener('keydown', e => {
   if ($('.modal-bg')) {
     if (e.key === 'Escape') closeModal();
@@ -162,9 +186,16 @@ document.addEventListener('keydown', e => {
   if (keyHandler) keyHandler(e);
 });
 
-function mount(html, after) {
-  clearInterval(S.boardTimer);
-  onKeys(null);
+function clearTimers() {
+  S.timers.forEach(clearInterval);
+  S.timers = [];
+}
+
+function mount(view, html, after) {
+  clearTimers();
+  keyHandler = null;
+  hideSheet();
+  S.view = view;
   const swap = () => {
     app.innerHTML = `<div class="screen">${html}</div>`;
     window.scrollTo(0, 0);
@@ -173,7 +204,7 @@ function mount(html, after) {
   const cur = app.firstElementChild;
   if (cur && !reducedMotion) {
     cur.classList.add('leaving');
-    setTimeout(swap, 180);
+    setTimeout(swap, 150);
   } else swap();
 }
 
@@ -181,35 +212,83 @@ function topbar() {
   const u = S.user;
   return `
   <header class="topbar wrap">
-    <a class="logo" href="#/" data-go="lobby">
-      <span class="logo-box"></span>
-      <span class="logo-word">PORT<b>/</b>QUIZ</span>
-      <span class="logo-tag">TCP · UDP</span>
-    </a>
+    <a class="logo" href="#/" data-home>${ICONS.logo}<span>Port Quiz</span></a>
     <div class="topbar-right">
-      <button class="icon-btn" data-act="sound" title="Son">${Sound.on ? ICONS.soundOn : ICONS.soundOff}</button>
-      <button class="me-chip" data-act="profile" title="Mon profil">${avatar(u)}<span>${esc(u.username)}</span></button>
-      <button class="icon-btn" data-act="logout" title="Se déconnecter">${ICONS.logout}</button>
+      <button class="icon-btn" data-sound title="Activer ou couper le son">${Sound.on ? ICONS.soundOn : ICONS.soundOff}</button>
+      <button class="me-chip" data-profile title="Mon profil">${avatar(u)}<b class="me-name">${esc(u.username)}</b></button>
+      <button class="icon-btn" data-logout title="Se déconnecter">${ICONS.logout}</button>
     </div>
   </header>`;
 }
 
 function bindTopbar(root) {
-  $('[data-go="lobby"]', root)?.addEventListener('click', e => { e.preventDefault(); showLobby(); });
-  $('[data-act="sound"]', root)?.addEventListener('click', e => {
+  $('[data-home]', root)?.addEventListener('click', e => { e.preventDefault(); showLobby(); });
+  $('[data-sound]', root)?.addEventListener('click', e => {
     e.currentTarget.innerHTML = Sound.toggle() ? ICONS.soundOn : ICONS.soundOff;
     Sound.hint();
   });
-  $('[data-act="profile"]', root)?.addEventListener('click', openProfile);
-  $('[data-act="logout"]', root)?.addEventListener('click', async () => {
+  $('[data-profile]', root)?.addEventListener('click', openProfile);
+  $('[data-logout]', root)?.addEventListener('click', async () => {
     await api('POST', '/api/logout').catch(() => {});
     S.user = null;
+    stopEvents();
     showAuth();
   });
 }
 
 /* =================================================================== */
-/* Choix avatar / couleur (inscription + profil)                        */
+/* Temps reel                                                           */
+/* =================================================================== */
+
+let refreshPending = null;
+function softRefreshLobby() {
+  if (S.view !== 'lobby') return;
+  clearTimeout(refreshPending);
+  refreshPending = setTimeout(async () => {
+    if (S.view !== 'lobby') return;
+    try {
+      S.overview = await api('GET', '/api/overview');
+      updateLobbyNumbers();
+      loadBoard();
+    } catch { /* ignore */ }
+  }, 300);
+}
+
+function startEvents() {
+  if (S.events || !window.EventSource) return;
+  const es = new EventSource('/api/events');
+  S.events = es;
+  es.addEventListener('ports', e => {
+    const d = JSON.parse(e.data);
+    if (S.view === 'ports') reloadPorts(d.action !== 'delete' ? d.port : null);
+    softRefreshLobby();
+    if (d.by && d.by !== S.user?.username && S.view !== 'game') {
+      const text = {
+        add: `${d.by} a ajouté le port ${d.port}`,
+        edit: `${d.by} a modifié le port ${d.port}`,
+        delete: `${d.by} a supprimé le port ${d.port}`,
+        reset: `${d.by} a restauré la liste de ports d'origine`,
+      }[d.action];
+      if (text) toast(text);
+    }
+  });
+  es.addEventListener('scores', e => {
+    const d = JSON.parse(e.data);
+    softRefreshLobby();
+    if (d.record && d.username !== S.user?.username && S.view !== 'game') {
+      toast(`${d.username} établit un nouveau record en ${MODES[d.mode].name} : ${fmt(d.score)}`, { long: true });
+    }
+  });
+  es.addEventListener('players', softRefreshLobby);
+}
+
+function stopEvents() {
+  S.events?.close();
+  S.events = null;
+}
+
+/* =================================================================== */
+/* Choix avatar / couleur                                               */
 /* =================================================================== */
 
 function lookPicker(state, nameFn) {
@@ -217,16 +296,13 @@ function lookPicker(state, nameFn) {
   return `
     <div class="look">
       <span data-preview>${avatar(state)}</span>
-      <div>
-        <div class="eyebrow">Aperçu</div>
-        <div class="look-name" data-preview-name>${esc(nameFn())}</div>
-      </div>
+      <b data-preview-name>${esc(nameFn())}</b>
     </div>
-    <div class="field"><label>Avatar</label></div>
+    <div class="field"><span class="label">Avatar</span></div>
     <div class="picker" style="--c:${esc(state.color)}">
-      ${names.map(n => `<button type="button" class="pick-avatar${n === state.avatar ? ' on' : ''}" data-avatar="${n}" title="${n}"><svg viewBox="0 0 24 24">${window.AVATARS[n]}</svg></button>`).join('')}
+      ${names.map(n => `<button type="button" class="pick-avatar${n === state.avatar ? ' on' : ''}" data-avatar="${n}" aria-label="${n}"><svg viewBox="0 0 24 24">${window.AVATARS[n]}</svg></button>`).join('')}
     </div>
-    <div class="field"><label>Couleur</label></div>
+    <div class="field"><span class="label">Couleur</span></div>
     <div class="swatches">
       ${window.COLORS.map(c => `<button type="button" class="swatch${c === state.color ? ' on' : ''}" data-color="${c}" style="--c:${c}" aria-label="Couleur ${c}"></button>`).join('')}
     </div>`;
@@ -265,147 +341,101 @@ async function showAuth(tab = 'login') {
     color: window.COLORS[Math.floor(Math.random() * window.COLORS.length)],
   };
 
-  mount(`
+  mount('auth', `
   <div class="auth">
     <section class="auth-hero">
-      <a class="logo"><span class="logo-box"></span><span class="logo-word">PORT<b>/</b>QUIZ</span><span class="logo-tag">TCP · UDP</span></a>
+      <span class="logo">${ICONS.logo}<span>Port Quiz</span></span>
       <div>
-        <h1>Connais-tu<br>tes <em>ports</em><br>par cœur ?</h1>
-        <p>22, 53, 443, 3389... Réponds vite, enchaîne les combos et inscris ton pseudo en haut du tableau. Le score à battre t'attend.</p>
-        <div class="stack">
-          <div class="crate" style="--c:var(--rust);width:120px">:22</div>
-          <div class="crate" style="--c:var(--steel);width:170px;height:70px">:443</div>
-          <div class="crate" style="--c:var(--crimson);width:100px">:53</div>
-          <div class="crate" style="--c:#4b6b3a;width:150px;height:62px">:3389</div>
+        <h1>Combien de ports connais-tu <span>vraiment</span> ?</h1>
+        <p>Réponds vite, enchaîne les bonnes réponses et inscris ton pseudo en haut du classement. Le score à battre t'attend.</p>
+        <div class="demo">
+          <div class="demo-card"><b>22</b><small>SSH</small></div>
+          <div class="demo-card"><b>53</b><small>DNS</small></div>
+          <div class="demo-card"><b>3389</b><small>RDP</small></div>
         </div>
       </div>
-      <div class="auth-foot">
+      <div class="auth-stats">
         <div><b>${fmt(ov?.players)}</b>joueurs</div>
         <div><b>${fmt(ov?.games)}</b>parties</div>
         <div><b>${fmt(ov?.ports)}</b>ports à connaître</div>
       </div>
     </section>
     <section class="auth-panel">
-      <div class="auth-card">
-        <div class="tabs">
-          <button class="tab" data-tab="login">Connexion</button>
-          <button class="tab" data-tab="register">Créer un compte</button>
-        </div>
-        <form id="auth-form" autocomplete="on" novalidate>
+      <div class="auth-card" data-card></div>
+    </section>
+  </div>`, root => {
+    const card = $('[data-card]', root);
+    const draw = mode => {
+      const login = mode === 'login';
+      card.innerHTML = `
+        <h2>${login ? 'Connexion' : 'Créer un compte'}</h2>
+        <p>${login ? 'Content de te revoir.' : 'Choisis un pseudo, un avatar et ta couleur.'}</p>
+        <form autocomplete="on" novalidate>
           <div class="field">
             <label for="f-user">Pseudo</label>
             <input class="input" id="f-user" name="username" autocomplete="username" maxlength="16" required>
           </div>
           <div class="field">
             <label for="f-pass">Mot de passe</label>
-            <input class="input" id="f-pass" name="password" type="password" maxlength="128" required>
+            <input class="input" id="f-pass" name="password" type="password" maxlength="128" autocomplete="${login ? 'current-password' : 'new-password'}" required>
           </div>
           <div data-register></div>
           <div class="form-error" data-error></div>
-          <button class="btn block" type="submit" data-submit></button>
+          <button class="btn block" type="submit">${login ? 'Se connecter' : 'Créer mon compte'}</button>
         </form>
-      </div>
-    </section>
-  </div>`, root => {
-    const form = $('#auth-form', root);
-    const user = $('#f-user', root);
-    const pass = $('#f-pass', root);
-    const err = $('[data-error]', root);
-    let mode = tab;
-
-    const setTab = m => {
-      mode = m;
-      err.textContent = '';
-      $$('.tab', root).forEach(t => t.classList.toggle('on', t.dataset.tab === m));
-      pass.autocomplete = m === 'login' ? 'current-password' : 'new-password';
-      $('[data-submit]', root).innerHTML = m === 'login' ? `Embarquer ${ICONS.arrow.replace('<svg', '<svg width="18" height="18"')}` : 'Créer mon compte';
-      const reg = $('[data-register]', root);
-      if (m === 'register') {
-        reg.innerHTML = lookPicker(look, () => user.value.trim() || 'Ton pseudo');
-        const refresh = bindLookPicker(reg, look, () => user.value.trim() || 'Ton pseudo');
-        user.oninput = refresh;
-      } else {
-        reg.innerHTML = '';
-        user.oninput = null;
+        <div class="auth-alt">${login ? 'Pas encore de compte ?' : 'Déjà inscrit ?'} <button class="switch-link" data-switch>${login ? 'Créer un compte' : 'Se connecter'}</button></div>`;
+      const user = $('#f-user', card);
+      const pass = $('#f-pass', card);
+      const err = $('[data-error]', card);
+      if (!login) {
+        const name = () => user.value.trim() || 'Ton pseudo';
+        $('[data-register]', card).innerHTML = lookPicker(look, name);
+        const refresh = bindLookPicker($('[data-register]', card), look, name);
+        user.addEventListener('input', refresh);
       }
+      $('[data-switch]', card).addEventListener('click', () => draw(login ? 'register' : 'login'));
+      $('form', card).addEventListener('submit', async e => {
+        e.preventDefault();
+        err.textContent = '';
+        const btn = $('button[type=submit]', card);
+        btn.disabled = true;
+        try {
+          const body = { username: user.value.trim(), password: pass.value };
+          if (!login) Object.assign(body, look);
+          const r = await api('POST', login ? '/api/login' : '/api/register', body);
+          S.user = r.user;
+          S.stats = r.stats || {};
+          Sound.end(true);
+          startEvents();
+          showLobby();
+        } catch (ex) {
+          err.textContent = ex.message;
+          Sound.bad();
+          btn.disabled = false;
+        }
+      });
       user.focus();
     };
-    $$('.tab', root).forEach(t => t.addEventListener('click', () => setTab(t.dataset.tab)));
-    setTab(mode);
-
-    form.addEventListener('submit', async e => {
-      e.preventDefault();
-      err.textContent = '';
-      const btn = $('[data-submit]', root);
-      btn.disabled = true;
-      try {
-        const body = { username: user.value.trim(), password: pass.value };
-        if (mode === 'register') Object.assign(body, look);
-        const r = await api('POST', mode === 'login' ? '/api/login' : '/api/register', body);
-        S.user = r.user;
-        S.stats = r.stats || {};
-        Sound.end(true);
-        showLobby();
-      } catch (ex) {
-        err.textContent = ex.message;
-        Sound.bad();
-        btn.disabled = false;
-      }
-    });
+    draw(tab);
   });
 }
 
 /* =================================================================== */
-/* Lobby                                                                */
+/* Accueil                                                              */
 /* =================================================================== */
 
-function flapBoard(el, len) {
-  el.innerHTML = Array.from({ length: len }, (_, i) =>
-    (i === len - 3 ? '<span class="flap gap"></span>' : '') + '<span class="flap"><span>-</span></span>').join('');
-  const cells = $$('.flap:not(.gap) span', el);
-  let gen = 0;
-  return text => {
-    const run = ++gen;
-    const chars = text.padStart(len, ' ').slice(-len).split('');
-    cells.forEach((c, i) => {
-      const target = chars[i] === ' ' ? '0' : chars[i];
-      if (c.textContent === target) return;
-      const spins = reducedMotion ? 0 : 3 + i * 2;
-      let k = 0;
-      const step = () => {
-        if (run !== gen) return;
-        const parent = c.parentElement;
-        parent.classList.remove('flip');
-        void parent.offsetWidth;
-        parent.classList.add('flip');
-        if (k >= spins) { c.textContent = target; return; }
-        c.textContent = String(Math.floor(Math.random() * 10));
-        if (i === len - 1) Sound.tick();
-        k += 1;
-        setTimeout(step, 55);
-      };
-      step();
-    });
-  };
+function modeArt(m) {
+  if (m === 'classic') return `<div class="mode-icons">${ICONS.heart.repeat(3)}</div><div class="mode-art">${ICONS.heart}</div>`;
+  if (m === 'sudden') return `<div class="mode-icons">${ICONS.heart}</div><div class="mode-art"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6">${window.AVATARS.skull}</svg></div>`;
+  return `<div class="mode-icons">${ICONS.stopwatch}</div><div class="mode-art">${ICONS.stopwatch}</div>`;
 }
 
-function modeCard(m) {
-  const meta = MODES[m];
+function modeFoot(m) {
   const rec = S.overview?.modes?.[m]?.record;
   const mine = S.stats?.[m]?.best;
   return `
-  <button class="mode ${m}" data-mode="${m}">
-    <div class="mode-in">
-      <div class="mode-code">${meta.code}</div>
-      <h3>${meta.name}</h3>
-      <p>${meta.desc}</p>
-      <div class="mode-plate" style="margin-top:18px">
-        <div><span>Record</span><b>${rec ? `${fmt(rec.score)} · ${esc(rec.username)}` : 'à prendre'}</b></div>
-        <div><span>Ton meilleur</span><b>${mine != null ? fmt(mine) : '-'}</b></div>
-      </div>
-      <div class="mode-go">Jouer ${ICONS.arrow}</div>
-    </div>
-  </button>`;
+    <div><span>Record</span><b>${rec ? fmt(rec.score) : 'Libre'}</b></div>
+    <div><span>Ton meilleur</span><b>${mine != null ? fmt(mine) : 'Aucun'}</b></div>`;
 }
 
 async function showLobby() {
@@ -417,43 +447,57 @@ async function showLobby() {
     S.stats = me.stats;
   } catch (e) {
     if (e.status === 401) return showAuth();
-    toast('Serveur injoignable', true);
+    toastError('Serveur injoignable');
   }
+  startEvents();
   if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
 
-  mount(`
+  mount('lobby', `
   ${topbar()}
   <main class="wrap lobby">
     <div>
-      <section class="board">
-        <div class="board-head">
-          <span class="eyebrow" data-board-title>Score à battre</span>
-          <span class="board-dots"><i></i><i></i><i></i></span>
-        </div>
-        <div class="board-body">
-          <div class="flaps" data-flaps></div>
-          <div class="holder" data-holder></div>
+      <section class="card beat">
+        <div class="trophy">${ICONS.trophy}</div>
+        <div class="beat-main">
+          <div class="beat-top">
+            <span class="beat-title" data-beat-title>Score à battre</span>
+            <div class="pills">${MODE_KEYS.map(m => `<button data-beat="${m}">${MODES[m].name}</button>`).join('')}</div>
+          </div>
+          <div class="beat-score" data-beat-score>0</div>
+          <div class="beat-holder" data-beat-holder></div>
         </div>
       </section>
-      <div class="modes">${Object.keys(MODES).map(modeCard).join('')}</div>
-      <div class="shortcuts">
-        <button class="tile" data-act="sheet">${ICONS.book}<span><b>Fiche de révision</b><small>${fmt(S.overview?.ports)} ports, classés par plage</small></span></button>
-        ${S.user.admin ? `<button class="tile" data-act="admin">${ICONS.wrench}<span><b>Gérer les ports</b><small>Ajouter, modifier, supprimer</small></span></button>` : ''}
+      <div class="modes">
+        ${MODE_KEYS.map(m => `
+          <button class="mode ${m}" data-mode="${m}">
+            ${modeArt(m)}
+            <h3>${MODES[m].name}</h3>
+            <p>${MODES[m].desc}</p>
+            <div class="mode-foot" data-foot="${m}">${modeFoot(m)}</div>
+          </button>`).join('')}
       </div>
-      <div class="stats-strip">
-        <span><b>${fmt(S.overview?.players)}</b> joueurs</span>
-        <span><b>${fmt(S.overview?.games)}</b> parties jouées</span>
+      <div class="shortcuts">
+        <button class="tile" data-go-ports>
+          <span class="tile-icon">${ICONS.list}</span>
+          <span><b>Liste des ports</b><small data-port-count>${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ${fmt(S.overview?.ports)} ports</small></span>
+        </button>
+        ${S.user.root ? `
+        <button class="tile" data-go-admin>
+          <span class="tile-icon gold">${ICONS.shield}</span>
+          <span><b>Administration</b><small>Joueurs, rôles et données</small></span>
+        </button>` : ''}
       </div>
     </div>
-    <aside class="panel ranking">
+    <aside class="card ranking">
       <div class="ranking-head">
-        <span class="eyebrow">Tableau des scores</span>
-        <h2 class="display">Classement</h2>
-        <div class="seg">${Object.keys(MODES).map(m => `<button data-bmode="${m}">${MODES[m].short}</button>`).join('')}</div>
-      </div>
-      <div class="period">
-        <button class="chip" data-period="week">7 derniers jours</button>
-        <button class="chip" data-period="all">Depuis toujours</button>
+        <h2>Classement</h2>
+        <div class="ranking-controls">
+          <div class="segmented" data-bmodes>${MODE_KEYS.map(m => `<button data-bmode="${m}">${MODES[m].name}</button>`).join('')}</div>
+          <div class="segmented">
+            <button data-period="week">7 jours</button>
+            <button data-period="all">Toujours</button>
+          </div>
+        </div>
       </div>
       <ol class="rows" data-rows></ol>
       <div class="ranking-foot" data-me></div>
@@ -461,125 +505,150 @@ async function showLobby() {
   </main>`, root => {
     bindTopbar(root);
     $$('[data-mode]', root).forEach(b => b.addEventListener('click', () => startGame(b.dataset.mode)));
-    $('[data-act="sheet"]', root).addEventListener('click', showSheet);
-    $('[data-act="admin"]', root)?.addEventListener('click', showAdmin);
-    $$('[data-bmode]', root).forEach(b => b.addEventListener('click', () => { S.board.mode = b.dataset.bmode; loadBoard(root); }));
-    $$('[data-period]', root).forEach(b => b.addEventListener('click', () => { S.board.period = b.dataset.period; loadBoard(root); }));
-    loadBoard(root);
-    runScoreBoard(root);
-    onKeys(e => {
+    $('[data-go-ports]', root).addEventListener('click', () => showPorts());
+    $('[data-go-admin]', root)?.addEventListener('click', showAdmin);
+    $$('[data-bmode]', root).forEach(b => b.addEventListener('click', () => { S.board.mode = b.dataset.bmode; loadBoard(); }));
+    $$('[data-period]', root).forEach(b => b.addEventListener('click', () => { S.board.period = b.dataset.period; loadBoard(); }));
+    loadBoard();
+    runBeat(root);
+    keyHandler = e => {
       if (e.target.matches('input')) return;
       const i = ['1', '2', '3'].indexOf(e.key);
-      if (i >= 0) startGame(Object.keys(MODES)[i]);
-    });
+      if (i >= 0) startGame(MODE_KEYS[i]);
+    };
   });
 }
 
-function runScoreBoard(root) {
-  const setFlaps = flapBoard($('[data-flaps]', root), 6);
-  const holder = $('[data-holder]', root);
-  const title = $('[data-board-title]', root);
-  const dots = $$('.board-dots i', root);
-  const keys = Object.keys(MODES);
-  let i = 0;
-  const show = () => {
-    const m = keys[i % keys.length];
-    const info = S.overview?.modes?.[m] || {};
-    const pick = info.week || info.record;
-    dots.forEach((d, j) => d.classList.toggle('on', j === i % keys.length));
-    title.textContent = `Score à battre · ${MODES[m].name} · ${info.week ? 'cette semaine' : 'record absolu'}`;
-    setFlaps(pick ? pad(pick.score, 6) : '000000');
-    holder.style.opacity = '0';
-    setTimeout(() => {
-      holder.innerHTML = pick
-        ? `${avatar(pick)}<div><b>${esc(pick.username)}</b><small>${ago(pick.created_at)}</small></div>`
-        : `<div><b>Personne pour l'instant</b><small>La place est libre</small></div>`;
-      holder.style.transition = 'opacity .3s';
-      holder.style.opacity = '1';
-    }, 250);
-    i += 1;
-  };
-  show();
-  S.boardTimer = setInterval(show, 6500);
+function updateLobbyNumbers() {
+  if (S.view !== 'lobby') return;
+  for (const m of MODE_KEYS) {
+    const f = $(`[data-foot="${m}"]`);
+    if (f) f.innerHTML = modeFoot(m);
+  }
+  const pc = $('[data-port-count]');
+  if (pc) pc.textContent = `${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ${fmt(S.overview?.ports)} ports`;
+  S.beatRedraw?.(false);
 }
 
-async function loadBoard(root) {
+function runBeat(root) {
+  let i = 0;
+  let lastScore = 0;
+  const draw = (animate = true) => {
+    const m = MODE_KEYS[i % MODE_KEYS.length];
+    const info = S.overview?.modes?.[m] || {};
+    const pick = info.week || info.record;
+    $$('[data-beat]', root).forEach(b => b.classList.toggle('on', b.dataset.beat === m));
+    $('[data-beat-title]', root).textContent = info.week ? 'Score à battre cette semaine' : 'Record à battre';
+    const scoreEl = $('[data-beat-score]', root);
+    const target = pick ? pick.score : 0;
+    countUp(scoreEl, animate ? 0 : lastScore, target, animate ? 700 : 0);
+    lastScore = target;
+    const holder = $('[data-beat-holder]', root);
+    holder.innerHTML = pick
+      ? `${avatar(pick)}<span><b>${esc(pick.username)}</b>, ${ago(pick.created_at)}</span>`
+      : '<span>Personne pour le moment. La place est libre.</span>';
+    if (animate) {
+      holder.classList.remove('fade-swap');
+      void holder.offsetWidth;
+      holder.classList.add('fade-swap');
+    }
+  };
+  const next = () => { i += 1; draw(); };
+  let timer = setInterval(next, 7000);
+  S.timers.push(timer);
+  $$('[data-beat]', root).forEach(b => b.addEventListener('click', () => {
+    i = MODE_KEYS.indexOf(b.dataset.beat);
+    draw();
+    clearInterval(timer);
+    timer = setInterval(next, 7000);
+    S.timers.push(timer);
+  }));
+  S.beatRedraw = draw;
+  draw();
+}
+
+async function loadBoard() {
   const { mode, period } = S.board;
-  $$('[data-bmode]', root).forEach(b => b.classList.toggle('on', b.dataset.bmode === mode));
-  $$('[data-period]', root).forEach(b => b.classList.toggle('on', b.dataset.period === period));
-  const list = $('[data-rows]', root);
+  $$('[data-bmode]').forEach(b => b.classList.toggle('on', b.dataset.bmode === mode));
+  $$('[data-period]').forEach(b => b.classList.toggle('on', b.dataset.period === period));
+  const list = $('[data-rows]');
+  if (!list) return;
   try {
     const r = await api('GET', `/api/leaderboard?mode=${mode}&period=${period}`);
-    if (S.board.mode !== mode || S.board.period !== period) return;
+    if (S.board.mode !== mode || S.board.period !== period || !list.isConnected) return;
     list.innerHTML = r.rows.length
       ? r.rows.map((row, i) => `
-        <li class="row${row.username === S.user.username ? ' me' : ''}" style="animation-delay:${i * 25}ms">
-          <span class="row-rank">${pad(i + 1, 2)}</span>
+        <li class="row${row.username === S.user.username ? ' me' : ''}" style="animation-delay:${i * 30}ms">
+          <span class="rank">${i + 1}</span>
           ${avatar(row)}
-          <span class="row-name">${esc(row.username)}<small>${row.games} partie${row.games > 1 ? 's' : ''}</small></span>
+          <span class="row-name">${esc(row.username)}<small>${plural(row.games, 'partie')}</small></span>
           <span class="row-score">${fmt(row.score)}</span>
         </li>`).join('')
-      : `<li class="empty">Aucun score ${period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>Sois le premier.</li>`;
-    $('[data-me]', root).innerHTML = r.me
-      ? `<span>Ta position</span><span><b>#${r.me.rank}</b> · ${fmt(r.me.score)} pts</span>`
-      : `<span>Pas encore classé ici</span><span>${MODES[mode].short}</span>`;
+      : `<li class="empty">${ICONS.trophy}<div>Aucun score ${period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>Sois le premier à t'inscrire ici.</div></li>`;
+    $('[data-me]').innerHTML = r.me
+      ? `<span>Ta place</span><span><b>${r.me.rank}${r.me.rank === 1 ? 'er' : 'e'}</b> avec ${fmt(r.me.score)} points</span>`
+      : `<span>Tu n'es pas encore classé en ${MODES[mode].name}</span>`;
   } catch {
     list.innerHTML = '<li class="empty">Classement indisponible</li>';
   }
 }
 
 /* =================================================================== */
-/* Profil                                                               */
+/* Modales                                                              */
 /* =================================================================== */
 
 function modal(html, bind) {
   closeModal();
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
-  bg.innerHTML = `<div class="modal panel" role="dialog" aria-modal="true">${html}</div>`;
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
   bg.addEventListener('mousedown', e => { if (e.target === bg) closeModal(); });
   document.body.append(bg);
   $$('[data-close]', bg).forEach(b => b.addEventListener('click', closeModal));
   if (bind) bind(bg);
   return bg;
 }
-function closeModal() { $('.modal-bg')?.remove(); }
+function closeModal() {
+  const bg = $('.modal-bg');
+  if (!bg) return;
+  bg.remove();
+  bg.onClosed?.();
+}
 
-function confirmBox(text, ok = 'Confirmer') {
+function confirmBox(title, text, ok = 'Confirmer', danger = true) {
   return new Promise(resolve => {
-    modal(`
-      <div class="modal-head"><h2 class="display">Confirmation</h2></div>
-      <p style="margin:0 0 22px">${esc(text)}</p>
-      <div style="display:flex;gap:10px;justify-content:flex-end">
-        <button class="btn ghost small" data-no>Annuler</button>
-        <button class="btn small" data-yes>${esc(ok)}</button>
-      </div>`, bg => {
-      const done = v => { closeModal(); resolve(v); };
-      $('[data-no]', bg).onclick = () => done(false);
-      $('[data-yes]', bg).onclick = () => done(true);
-      $('[data-yes]', bg).focus();
-      const obs = new MutationObserver(() => { if (!bg.isConnected) { obs.disconnect(); resolve(false); } });
-      obs.observe(document.body, { childList: true });
+    let answered = false;
+    const bg = modal(`
+      <div class="modal-head"><h2>${esc(title)}</h2></div>
+      <p style="margin:0 0 22px;color:var(--muted)">${esc(text)}</p>
+      <div class="modal-actions">
+        <button class="btn soft" data-no>Annuler</button>
+        <button class="btn ${danger ? 'danger' : ''}" data-yes>${esc(ok)}</button>
+      </div>`, b => {
+      $('[data-no]', b).onclick = () => { answered = true; closeModal(); resolve(false); };
+      $('[data-yes]', b).onclick = () => { answered = true; closeModal(); resolve(true); };
+      $('[data-yes]', b).focus();
     });
+    bg.onClosed = () => { if (!answered) resolve(false); };
   });
 }
 
 function openProfile() {
   const look = { avatar: S.user.avatar, color: S.user.color };
   const st = S.stats || {};
-  const total = Object.values(st).reduce((a, r) => a + r.games, 0);
+  const games = Object.values(st).reduce((a, r) => a + r.games, 0);
   const correct = Object.values(st).reduce((a, r) => a + (r.correct || 0), 0);
   const answered = Object.values(st).reduce((a, r) => a + (r.total || 0), 0);
   modal(`
     <div class="modal-head">
-      <h2 class="display">Mon profil</h2>
-      <button class="icon-btn" data-close>${ICONS.close}</button>
+      <h2>Mon profil</h2>
+      <button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button>
     </div>
     <div class="my-stats">
-      <div><b>${fmt(total)}</b><span>Parties</span></div>
-      <div><b>${answered ? Math.round((correct / answered) * 100) + ' %' : '-'}</b><span>Précision</span></div>
-      <div><b>${fmt(correct)}</b><span>Bonnes rép.</span></div>
-      ${Object.keys(MODES).map(m => `<div><b>${st[m] ? fmt(st[m].best) : '-'}</b><span>${MODES[m].short}</span></div>`).join('')}
+      <div><b>${fmt(games)}</b><span>Parties</span></div>
+      <div><b>${answered ? Math.round((correct / answered) * 100) : 0} %</b><span>Précision</span></div>
+      <div><b>${fmt(correct)}</b><span>Bonnes réponses</span></div>
+      ${MODE_KEYS.map(m => `<div><b>${st[m] ? fmt(st[m].best) : 0}</b><span>Record ${MODES[m].name}</span></div>`).join('')}
     </div>
     ${lookPicker(look, () => S.user.username)}
     <button class="btn block" data-save>Enregistrer</button>
@@ -591,8 +660,9 @@ function openProfile() {
         S.user = r.user;
         closeModal();
         toast('Profil mis à jour');
-        showLobby();
-      } catch (e) { toast(e.message, true); }
+        const chip = $('[data-profile]');
+        if (chip) chip.innerHTML = `${avatar(S.user)}<b class="me-name">${esc(S.user.username)}</b>`;
+      } catch (e) { toastError(e.message); }
     });
   });
 }
@@ -604,53 +674,49 @@ function openProfile() {
 async function startGame(mode) {
   let r;
   try { r = await api('POST', '/api/game/start', { mode }); }
-  catch (e) { if (e.status === 401) return showAuth(); return toast(e.message, true); }
+  catch (e) { if (e.status === 401) return showAuth(); return toastError(e.message); }
   S.game = {
     id: r.gameId,
     mode,
     q: r.question,
     state: r.state,
-    track: [],
     busy: false,
     hinted: false,
+    waiting: null,
     deadline: r.state.remainingMs != null ? performance.now() + r.state.remainingMs : 0,
-    timer: null,
   };
   renderGame();
 }
 
 function renderGame() {
   const G = S.game;
-  const meta = MODES[G.mode];
   const chrono = G.mode === 'chrono';
-  mount(`
+  mount('game', `
   <div class="game">
-    ${chrono ? '<div class="timebar" data-timebar><i></i></div>' : ''}
-    <div class="wrap" style="width:100%">
-      <div class="hud">
-        <div class="hud-left">
-          <button class="btn ghost small" data-quit>${ICONS.back.replace('<svg', '<svg width="16" height="16"')} Quitter <span class="kbd">Échap</span></button>
-          <span class="hud-mode">${meta.name}</span>
-        </div>
-        <div class="hud-score"><span class="eyebrow">Score</span><b data-score>0</b></div>
-        <div class="hud-right">
-          <div class="combo" data-combo><b>x1.00</b><small>combo 0</small></div>
-          ${chrono ? '<div class="clock" data-clock>2:00</div>' : `<div class="lamps" data-lamps>${'<i class="lamp"></i>'.repeat(G.state.lives)}</div>`}
-        </div>
-      </div>
-      ${chrono ? '' : `<div class="track" data-track>${'<i></i>'.repeat(G.state.total)}</div>`}
-      <div class="track-label"><span data-progress></span><span data-correct></span></div>
+    <div class="game-top">
+      <button class="icon-btn" data-quit title="Quitter la partie (Échap)" aria-label="Quitter">${ICONS.close}</button>
+      <div class="bar${chrono ? ' time' : ''}" data-bar><i></i></div>
+      ${chrono
+        ? '<div class="timer" data-timer>2:00</div>'
+        : `<div class="hearts" data-hearts>${Array.from({ length: G.state.maxLives }, () => `<span class="heart">${ICONS.heart}</span>`).join('')}</div>`}
     </div>
-    <div class="stage wrap"><div class="card" data-card></div></div>
+    <div class="game-info">
+      <span data-progress></span>
+      <div class="score-box">
+        <span class="combo" data-combo hidden>${ICONS.flame}<span></span></span>
+        <b data-score>0</b>
+      </div>
+    </div>
+    <div class="stage"><div data-q></div></div>
   </div>`, root => {
     $('[data-quit]', root).addEventListener('click', quitGame);
     renderQuestion();
     updateHud(false);
     if (chrono) {
-      G.timer = setInterval(tickClock, 100);
+      S.timers.push(setInterval(tickClock, 100));
       tickClock();
     }
-    onKeys(gameKeys);
+    keyHandler = gameKeys;
   });
 }
 
@@ -658,16 +724,16 @@ function tickClock() {
   const G = S.game;
   if (!G || G.mode !== 'chrono') return;
   const left = G.deadline - performance.now();
-  const c = $('[data-clock]');
-  const bar = $('[data-timebar]');
-  if (!c) return;
-  c.textContent = clock(left);
-  c.classList.toggle('low', left < 15e3);
+  const t = $('[data-timer]');
+  const bar = $('[data-bar]');
+  if (!t) return;
+  t.textContent = clock(left);
+  t.classList.toggle('low', left < 15e3);
   bar.classList.toggle('low', left < 15e3);
-  $('i', bar).style.width = `${Math.max(0, (left / 120e3) * 100)}%`;
+  $('i', bar).style.width = `${Math.max(0, Math.min(100, (left / 120e3) * 100))}%`;
   if (left <= 0 && !G.finishing && !G.busy) {
     G.finishing = true;
-    clearInterval(G.timer);
+    clearTimers();
     finishChrono();
   }
 }
@@ -675,6 +741,7 @@ function tickClock() {
 async function finishChrono() {
   const G = S.game;
   G.busy = true;
+  hideSheet();
   for (let attempt = 0; attempt < 3; attempt++) {
     await sleep(attempt ? 1000 : 300);
     if (S.game !== G) return;
@@ -686,7 +753,7 @@ async function finishChrono() {
       if (e.status === 404) break;
     }
   }
-  if (S.game === G) { toast('Partie introuvable', true); S.game = null; showLobby(); }
+  if (S.game === G) { toastError('Partie introuvable'); S.game = null; showLobby(); }
 }
 
 function updateHud(animate = true) {
@@ -696,42 +763,64 @@ function updateHud(animate = true) {
   if (!sc) return;
   countUp(sc, Number(sc.dataset.v || 0), st.score, animate ? 500 : 0);
   sc.dataset.v = st.score;
+
   const combo = $('[data-combo]');
-  $('b', combo).textContent = `x${st.multiplier.toFixed(2)}`;
-  $('small', combo).textContent = `combo ${st.combo}`;
-  if (animate && st.combo > 0) { combo.classList.remove('bump'); void combo.offsetWidth; combo.classList.add('bump'); }
-  const lamps = $$('[data-lamps] .lamp');
-  lamps.forEach((l, i) => { if (i >= st.lives && !l.classList.contains('off')) l.classList.add('off'); });
-  const track = $$('[data-track] i');
-  track.forEach((t, i) => {
-    t.className = G.track[i] || (i === G.track.length ? 'cur' : '');
-  });
-  $('[data-progress]').textContent = G.mode === 'chrono'
-    ? `Question ${G.q?.n || st.answered}`
-    : `Question ${Math.min(st.answered + 1, st.total)} / ${st.total}`;
-  $('[data-correct]').textContent = `${st.correct} bonne${st.correct > 1 ? 's' : ''} réponse${st.correct > 1 ? 's' : ''}`;
+  if (st.combo >= 2) {
+    $('span', combo).textContent = `x${String(st.multiplier).replace('.', ',')}`;
+    if (combo.hidden || animate) { combo.classList.remove('pop'); void combo.offsetWidth; combo.classList.add('pop'); }
+    combo.hidden = false;
+  } else combo.hidden = true;
+
+  $$('[data-hearts] .heart').forEach((h, i) => { if (i >= st.lives && !h.classList.contains('lost')) h.classList.add('lost'); });
+
+  if (G.mode !== 'chrono') {
+    $('[data-bar] i').style.width = `${(st.answered / st.total) * 100}%`;
+    $('[data-progress]').textContent = `Question ${Math.min(st.answered + 1, st.total)} sur ${st.total}`;
+  } else {
+    $('[data-progress]').textContent = `${plural(st.correct, 'bonne réponse')}`;
+  }
 }
 
 function renderQuestion() {
   const G = S.game;
   const q = G.q;
   G.hinted = false;
-  const card = $('[data-card]');
-  card.className = 'card' + (reducedMotion ? '' : ' enter');
+  const box = $('[data-q]');
+  let body = '';
   if (q.kind === 'type') {
-    card.innerHTML = `
-      <span class="eyebrow">Quel port utilise</span>
-      <div class="q-label">${esc(q.label)}</div>
-      <form data-form autocomplete="off">
-        <input class="answer" data-answer inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="_____" aria-label="Numéro de port">
-        <div class="hint" data-hint></div>
-        <div class="card-actions">
-          <button type="button" class="btn ghost small" data-hintbtn>Indice <span class="kbd">H</span></button>
-          <button type="submit" class="btn small">Valider <span class="kbd">Entrée</span></button>
-        </div>
-      </form>
-      <div class="verdict" data-verdict></div>`;
-    const input = $('[data-answer]', card);
+    body = `
+      <p class="q-prompt">Quel port utilise ce service ?</p>
+      <h2 class="q-subject">${esc(q.label)}</h2>
+      <div class="q-meta">${protoBadges(q.protocol)}</div>
+      <form class="answer-row" data-form autocomplete="off">
+        <input class="answer" data-answer inputmode="numeric" maxlength="5" placeholder="Numéro du port" aria-label="Numéro du port">
+        <button class="btn green" type="submit">Valider</button>
+      </form>`;
+  } else if (q.kind === 'pick') {
+    body = `
+      <p class="q-prompt">Quel service écoute sur ce port ?</p>
+      <div class="q-port">${q.port}</div>
+      <div class="q-meta">${protoBadges(q.protocol)}</div>
+      <div class="options">${q.options.map((o, i) => `<button class="option" data-opt="${i}"><span class="key">${i + 1}</span><span>${esc(o)}</span></button>`).join('')}</div>`;
+  } else {
+    body = `
+      <p class="q-prompt">Quel protocole de transport utilise ce service ?</p>
+      <h2 class="q-subject">${esc(q.label)}</h2>
+      <div class="q-meta">Port ${q.port}</div>
+      <div class="options three">${q.options.map((o, i) => `<button class="option" data-opt="${i}">${protoText(o)}</button>`).join('')}</div>`;
+  }
+  box.innerHTML = `
+    <div class="question">
+      ${body}
+      <div class="hint-line" data-hint></div>
+      <div class="helpers">
+        <button class="btn soft small" data-hintbtn>${q.kind === 'type' ? 'Indice' : q.kind === 'pick' ? '50/50' : 'Retirer une réponse'}</button>
+        <span class="keys-help">${q.kind === 'type' ? 'Entrée pour valider, H pour un indice' : `Touches 1 à ${q.options.length} pour répondre, H pour l'aide`}</span>
+      </div>
+    </div>`;
+
+  if (q.kind === 'type') {
+    const input = $('[data-answer]', box);
     input.addEventListener('input', () => {
       const clean = input.value.replace(/\D/g, '').slice(0, 5);
       if (clean !== input.value) input.value = clean;
@@ -740,38 +829,34 @@ function renderQuestion() {
     input.addEventListener('keydown', e => {
       if (e.key.toLowerCase() === 'h') { e.preventDefault(); askHint(); }
     });
-    $('[data-form]', card).addEventListener('submit', e => {
+    $('[data-form]', box).addEventListener('submit', e => {
       e.preventDefault();
       if (input.value) submitAnswer(input.value);
       else input.focus();
     });
     setTimeout(() => input.focus(), 30);
   } else {
-    card.innerHTML = `
-      <span class="eyebrow">Quel service écoute sur le port</span>
-      <div class="q-port">${q.port}</div>
-      <div class="options">
-        ${q.options.map((o, i) => `<button class="option" data-opt="${i}"><span class="kbd">${i + 1}</span><span>${esc(o)}</span></button>`).join('')}
-      </div>
-      <div class="hint" data-hint></div>
-      <div class="card-actions">
-        <button type="button" class="btn ghost small" data-hintbtn>50/50 <span class="kbd">H</span></button>
-      </div>
-      <div class="verdict" data-verdict></div>`;
-    $$('[data-opt]', card).forEach(b => b.addEventListener('click', () => submitAnswer(Number(b.dataset.opt))));
+    $$('[data-opt]', box).forEach(b => b.addEventListener('click', () => submitAnswer(Number(b.dataset.opt))));
     document.activeElement?.blur();
   }
-  $('[data-hintbtn]', card).addEventListener('click', askHint);
+  $('[data-hintbtn]', box).addEventListener('click', askHint);
 }
 
 function gameKeys(e) {
   const G = S.game;
   if (!G) return;
   if (e.key === 'Escape') { e.preventDefault(); quitGame(); return; }
+  if (G.waiting) {
+    if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); G.waiting(); }
+    return;
+  }
   if (G.busy) return;
-  if (G.q.kind === 'pick') {
+  if (G.q.kind !== 'type') {
     const n = Number(e.key);
-    if (n >= 1 && n <= 4) { const b = $(`[data-opt="${n - 1}"]`); if (b && !b.classList.contains('gone')) submitAnswer(n - 1); }
+    if (n >= 1 && n <= G.q.options.length) {
+      const b = $(`[data-opt="${n - 1}"]`);
+      if (b && !b.classList.contains('gone')) submitAnswer(n - 1);
+    }
     if (e.key.toLowerCase() === 'h') askHint();
   } else {
     const input = $('[data-answer]');
@@ -789,97 +874,116 @@ async function askHint() {
   try {
     const r = await api('POST', '/api/game/hint', { gameId: G.id });
     Sound.hint();
-    if (r.hint) $('[data-hint]').textContent = `${r.hint} · points de la question divisés par 2`;
+    const line = $('[data-hint]');
+    if (r.hint) line.textContent = `${r.hint}. Les points de cette question sont divisés par deux.`;
     if (r.remove) {
       r.remove.forEach(i => $(`[data-opt="${i}"]`)?.classList.add('gone'));
-      $('[data-hint]').textContent = 'Deux mauvaises réponses retirées · points divisés par 2';
+      line.textContent = `${r.remove.length > 1 ? 'Deux mauvaises réponses retirées' : 'Une mauvaise réponse retirée'}. Points divisés par deux.`;
     }
     $('[data-answer]')?.focus();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { toastError(e.message); }
 }
+
+const CHEERS = ['Bien joué !', 'Exact !', 'Parfait !', 'Bonne réponse !', 'Impeccable !'];
+
+function showSheet(kind, title, text, button) {
+  const sh = $('#sheet');
+  sh.className = `sheet ${kind}`;
+  sh.innerHTML = `
+    <div class="sheet-in">
+      <div class="sheet-icon">${kind === 'good' ? ICONS.check : ICONS.cross}</div>
+      <div class="sheet-text"><b>${esc(title)}</b><span>${esc(text)}</span></div>
+      ${button ? `<button class="btn ${kind === 'good' ? 'green' : 'danger'}" data-continue>${esc(button)}</button>` : ''}
+    </div>`;
+  void sh.offsetWidth;
+  sh.classList.add('show');
+}
+function hideSheet() { $('#sheet')?.classList.remove('show'); }
 
 async function submitAnswer(answer) {
   const G = S.game;
   if (!G || G.busy) return;
   G.busy = true;
-  const card = $('[data-card]');
-  $$('button, input', card).forEach(el => { el.disabled = true; });
+  const box = $('[data-q]');
+  $$('button, input', box).forEach(el => { el.disabled = true; });
   let r;
   try { r = await api('POST', '/api/game/answer', { gameId: G.id, answer }); }
   catch (e) {
     G.busy = false;
-    $$('button, input', card).forEach(el => { el.disabled = false; });
-    if (e.status === 404) { toast('Partie expirée', true); return showLobby(); }
-    return toast(e.message, true);
+    $$('button, input', box).forEach(el => { el.disabled = false; });
+    if (e.status === 404) { toastError('Partie expirée'); return showLobby(); }
+    return toastError(e.message);
   }
+  if (S.game !== G) return;
+  if (r.timeUp) { clearTimers(); return showResults(r.result); }
 
-  if (r.timeUp) { clearInterval(G.timer); return showResults(r.result); }
-
-  const verdict = $('[data-verdict]', card);
-  const scoreBox = $('.hud-score');
+  const q = G.q;
+  const chrono = G.mode === 'chrono';
   if (r.correct) {
-    G.track.push('ok');
-    card.classList.add('good');
     Sound.good(r.state.combo);
-    verdict.className = 'verdict good';
-    verdict.textContent = r.speed >= 80 ? 'Éclair !' : r.speed >= 40 ? 'Rapide' : 'Correct';
-    if (G.q.kind === 'pick') $(`[data-opt="${answer}"]`, card).classList.add('right');
+    if (q.kind === 'type') $('[data-answer]', box).classList.add('good');
+    else $(`[data-opt="${answer}"]`, box).classList.add('right');
     const f = document.createElement('span');
     f.className = 'floater';
     f.textContent = `+${fmt(r.gained)}`;
-    scoreBox.append(f);
-    setTimeout(() => f.remove(), 1000);
+    $('.score-box').append(f);
+    setTimeout(() => f.remove(), 900);
+    const title = r.speed >= 80 ? 'Éclair !' : CHEERS[Math.floor(Math.random() * CHEERS.length)];
+    const extra = r.hinted ? ', aide utilisée' : r.state.combo >= 2 ? `, série de ${r.state.combo}` : '';
+    showSheet('good', title, `+${fmt(r.gained)} points${extra}`, r.finished ? 'Voir le résultat' : 'Continuer');
   } else {
-    G.track.push('ko');
-    card.classList.remove('enter');
-    void card.offsetWidth;
-    card.classList.add('bad');
     Sound.bad();
-    verdict.className = 'verdict bad';
-    if (G.q.kind === 'type') {
-      verdict.textContent = `Raté, c'était le port ${r.expected.port}`;
+    let answerText;
+    if (q.kind === 'type') {
+      $('[data-answer]', box).classList.add('bad');
+      answerText = `C'était le port ${r.expected.port} en ${protoText(r.expected.protocol)}.`;
     } else {
-      $(`[data-opt="${answer}"]`, card)?.classList.add('wrong');
-      $(`[data-opt="${r.expected.index}"]`, card)?.classList.add('right');
-      verdict.textContent = 'Raté';
+      $(`[data-opt="${answer}"]`, box)?.classList.add('wrong');
+      $(`[data-opt="${r.expected.index}"]`, box)?.classList.add('right');
+      answerText = q.kind === 'pick'
+        ? `Le port ${q.port} correspond à ${r.expected.label}.`
+        : `${q.label} utilise ${protoText(r.expected.protocol)}.`;
     }
     if (r.penaltyMs) {
       const f = document.createElement('span');
       f.className = 'floater neg';
       f.textContent = '-5 s';
-      $('[data-clock]').parentElement.style.position = 'relative';
-      $('[data-clock]').parentElement.append(f);
-      setTimeout(() => f.remove(), 1000);
+      $('.score-box').append(f);
+      setTimeout(() => f.remove(), 900);
     }
+    const lifeText = chrono ? ' 5 secondes perdues.' : '';
+    showSheet('bad', 'Raté', answerText + lifeText, r.finished ? 'Voir le résultat' : 'Continuer');
   }
 
   G.state = r.state;
-  if (G.mode === 'chrono' && r.state.remainingMs != null) G.deadline = performance.now() + r.state.remainingMs;
+  if (chrono && r.state.remainingMs != null) G.deadline = performance.now() + r.state.remainingMs;
   updateHud(true);
 
-  const pause = G.mode === 'chrono' ? (r.correct ? 380 : 1100) : (r.correct ? 650 : 1600);
-  await sleep(pause);
-  if (S.game !== G) return;
+  const proceed = () => {
+    if (S.game !== G || !G.waiting) return;
+    G.waiting = null;
+    hideSheet();
+    if (r.finished) { clearTimers(); return showResults(r.result); }
+    G.q = r.question;
+    G.busy = false;
+    renderQuestion();
+    updateHud(false);
+  };
+  G.waiting = proceed;
+  $('[data-continue]')?.addEventListener('click', proceed);
 
-  if (r.finished) {
-    clearInterval(G.timer);
-    return showResults(r.result);
-  }
-  G.q = r.question;
-  G.busy = false;
-  renderQuestion();
-  updateHud(false);
+  /* Enchainement automatique, sauf apres une erreur hors chrono pour laisser le temps de lire */
+  const auto = r.correct ? (chrono ? 500 : 1000) : (chrono ? 1300 : 0);
+  if (auto) setTimeout(proceed, auto);
 }
 
 async function quitGame() {
   const G = S.game;
   if (!G) return;
-  const wasBusy = G.busy;
-  G.busy = true;
-  const ok = await confirmBox('Abandonner la partie ? Le score ne sera pas enregistré.', 'Abandonner');
+  const ok = await confirmBox('Quitter la partie ?', 'Le score de cette partie ne sera pas enregistré.', 'Quitter');
   if (S.game !== G) return;
-  if (!ok) { G.busy = wasBusy; $('[data-answer]')?.focus(); return; }
-  clearInterval(G.timer);
+  if (!ok) { $('[data-answer]')?.focus(); return; }
+  clearTimers();
   S.game = null;
   api('POST', '/api/game/quit', { gameId: G.id }).catch(() => {});
   showLobby();
@@ -889,243 +993,366 @@ async function quitGame() {
 /* Resultats                                                            */
 /* =================================================================== */
 
+function confetti() {
+  if (reducedMotion) return;
+  const cv = document.createElement('canvas');
+  cv.id = 'confetti';
+  document.body.append(cv);
+  const ctx = cv.getContext('2d');
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  ctx.scale(dpr, dpr);
+  const colors = ['#ff7a1a', '#f5b82e', '#2fae66', '#3d8fe0', '#e5484d', '#eef1f4'];
+  const parts = Array.from({ length: 140 }, () => ({
+    x: innerWidth / 2 + (Math.random() - 0.5) * 200,
+    y: innerHeight * 0.35,
+    vx: (Math.random() - 0.5) * 16,
+    vy: -Math.random() * 14 - 4,
+    w: 6 + Math.random() * 6, h: 4 + Math.random() * 4,
+    r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.4,
+    c: colors[Math.floor(Math.random() * colors.length)],
+  }));
+  const t0 = performance.now();
+  const frame = t => {
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of parts) {
+      p.vy += 0.35; p.vx *= 0.99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    }
+    if (t - t0 < 3200) requestAnimationFrame(frame);
+    else cv.remove();
+  };
+  requestAnimationFrame(frame);
+}
+
 function showResults(res) {
   const G = S.game;
   const mode = G ? G.mode : res.mode;
   S.game = null;
   const acc = res.answered ? Math.round((res.correct / res.answered) * 100) : 0;
-  let stamp = '<span class="stamp grey">Partie terminée</span>';
-  if (res.worldRecord) stamp = '<span class="stamp gold">Nouveau record absolu</span>';
-  else if (res.personalBest && res.score > 0) stamp = '<span class="stamp green">Record personnel</span>';
+  let badge = `<div class="badge-big grey">${ICONS.flag}</div>`;
+  let title = 'Partie terminée';
+  if (res.worldRecord) { badge = `<div class="badge-big gold">${ICONS.trophy}</div>`; title = 'Nouveau record !'; }
+  else if (res.personalBest && res.score > 0) {
+    badge = `<div class="badge-big green">${ICONS.star}</div>`;
+    title = res.previousBest == null ? 'Premier score enregistré' : 'Record personnel battu !';
+  }
   Sound.end(res.worldRecord || res.personalBest);
 
-  const mistakes = res.mistakes.map(m => `
+  const subs = [MODES[mode].name];
+  if (res.livesBonus) subs.push(`dont ${fmt(res.livesBonus)} points de bonus pour les vies restantes`);
+  if (res.previousBest != null && !res.personalBest) subs.push(`ton record est de ${fmt(res.previousBest)}`);
+
+  const mistakes = (res.mistakes || []).map(m => `
     <li>
       <b>${m.port}</b>
-      <span>${esc(m.label)}</span>
-      <small>${m.kind === 'type' ? `ta réponse : ${esc(m.given || 'vide')}` : `choisi : ${esc(m.given)}`}</small>
+      <span>${esc(m.label)} ${protoBadges(m.protocol)}</span>
+      <small>${m.kind === 'type' ? `Ta réponse : ${esc(m.given || 'vide')}` : `Ton choix : ${esc(m.kind === 'proto' ? protoText(m.given) : m.given)}`}</small>
     </li>`).join('');
 
-  mount(`
+  mount('results', `
   ${topbar()}
   <section class="results">
-    ${stamp}
+    ${badge}
+    <h1>${title}</h1>
     <div class="final" data-final>0</div>
-    <div class="final-sub">${MODES[mode].name}${res.livesBonus ? ` · dont ${fmt(res.livesBonus)} pts de bonus vies` : ''}${res.previousBest != null && !res.personalBest ? ` · ton record : ${fmt(res.previousBest)}` : ''}</div>
+    <div class="final-sub">${esc(subs.join(', '))}</div>
     <div class="kpis">
-      <div class="kpi"><b>${res.correct}/${res.answered}</b><span>Bonnes rép.</span></div>
-      <div class="kpi" style="animation-delay:.05s"><b>${acc} %</b><span>Précision</span></div>
-      <div class="kpi" style="animation-delay:.1s"><b>${res.bestCombo}</b><span>Meilleur combo</span></div>
-      <div class="kpi" style="animation-delay:.15s"><b>${clock(res.durationMs)}</b><span>Durée</span></div>
-      <div class="kpi" style="animation-delay:.2s"><b>#${res.rank}</b><span>Classement</span></div>
+      <div class="kpi"><b>${res.correct} sur ${res.answered}</b><span>Bonnes réponses</span></div>
+      <div class="kpi" style="animation-delay:.06s"><b>${acc} %</b><span>Précision</span></div>
+      <div class="kpi" style="animation-delay:.12s"><b>${res.bestCombo}</b><span>Meilleure série</span></div>
+      <div class="kpi" style="animation-delay:.18s"><b>${res.rank}${res.rank === 1 ? 'er' : 'e'}</b><span>Au classement</span></div>
     </div>
-    ${mistakes ? `<div class="review"><h3 class="display">À revoir</h3><ul>${mistakes}</ul></div>` : (res.answered ? '<p class="muted" style="margin-bottom:30px">Aucune erreur. Propre.</p>' : '')}
+    ${mistakes ? `<div class="review"><h2>À revoir</h2><ul>${mistakes}</ul></div>` : (res.answered ? '<p class="muted" style="margin-bottom:30px">Aucune erreur, sans faute.</p>' : '')}
     <div class="result-actions">
-      <button class="btn ghost" data-menu>Menu <span class="kbd">Échap</span></button>
-      <button class="btn" data-again>Rejouer <span class="kbd">Entrée</span></button>
+      <button class="btn soft" data-menu>Accueil</button>
+      <button class="btn" data-again>Rejouer</button>
     </div>
   </section>`, root => {
     bindTopbar(root);
-    countUp($('[data-final]', root), 0, res.score, 1400);
+    countUp($('[data-final]', root), 0, res.score, 1300);
+    if (res.worldRecord || (res.personalBest && res.score > 0)) setTimeout(confetti, 350);
     $('[data-again]', root).addEventListener('click', () => startGame(mode));
     $('[data-menu]', root).addEventListener('click', showLobby);
-    onKeys(e => {
+    keyHandler = e => {
       if (e.key === 'Enter') { e.preventDefault(); startGame(mode); }
       if (e.key === 'Escape') showLobby();
-    });
+    };
     api('GET', '/api/me').then(r => { S.stats = r.stats || S.stats; }).catch(() => {});
   });
 }
 
 /* =================================================================== */
-/* Fiche de revision                                                    */
+/* Liste des ports et mode edition                                      */
 /* =================================================================== */
 
-function kindOf(p) {
-  if (p < 100) return ['k-low', 'Bien connu'];
-  if (p < 1024) return ['k-sys', 'Système'];
-  return ['k-reg', 'Enregistré'];
-}
+const portsUi = { filter: '', proto: 'all', edit: false };
 
-async function showSheet() {
-  history.replaceState(null, '', '#/fiche');
+async function showPorts() {
+  history.replaceState(null, '', '#/ports');
   try { S.ports = (await api('GET', '/api/ports')).ports; }
-  catch (e) { return toast(e.message, true); }
-  mount(`
+  catch (e) { return toastError(e.message); }
+  const admin = S.user.admin;
+  if (!admin) portsUi.edit = false;
+
+  mount('ports', `
   ${topbar()}
   <main class="wrap">
     <div class="page-head">
       <div>
-        <button class="btn ghost small" data-back>${ICONS.back.replace('<svg', '<svg width="16" height="16"')} Retour</button>
-        <h1 class="display" style="margin-top:16px">Fiche de révision</h1>
-        <div class="legend" style="margin-top:10px"><span class="k-low">Inférieur à 100</span><span class="k-sys">100 à 1023</span><span class="k-reg">1024 et plus</span></div>
+        <button class="btn soft small" data-back>${ICONS.back} Accueil</button>
+        <h1>Liste des ports</h1>
+        <p data-count></p>
       </div>
-      <input class="input search" data-search placeholder="Chercher un port ou un service" aria-label="Recherche">
+      ${admin ? `<label class="toggle"><input type="checkbox" data-edit ${portsUi.edit ? 'checked' : ''}><i></i>Mode édition</label>` : ''}
     </div>
-    <div class="sheet" data-sheet></div>
+    <div class="toolbar">
+      <input class="input" data-search placeholder="Chercher un port ou un service" value="${esc(portsUi.filter)}" aria-label="Recherche">
+      <div class="segmented" data-protos>
+        <button data-p="all">Tous</button><button data-p="TCP">TCP</button><button data-p="UDP">UDP</button>
+      </div>
+      <span class="spacer"></span>
+      ${admin ? `<button class="btn green small" data-add ${portsUi.edit ? '' : 'hidden'}>${ICONS.plus} Ajouter un port</button>` : ''}
+    </div>
+    ${admin ? '' : '<p class="note">Consultation seule. Seuls les administrateurs peuvent ajouter, modifier ou supprimer des ports.</p>'}
+    <div class="card port-list" data-list></div>
   </main>`, root => {
     bindTopbar(root);
     $('[data-back]', root).addEventListener('click', showLobby);
-    const grid = $('[data-sheet]', root);
-    const draw = filter => {
-      const f = filter.trim().toLowerCase();
-      const list = S.ports.filter(p => !f || String(p.port).includes(f) || p.label.toLowerCase().includes(f));
-      grid.innerHTML = list.length ? list.map((p, i) => {
-        const [k, name] = kindOf(p.port);
-        return `<div class="port-card ${k}" style="animation-delay:${Math.min(i, 20) * 15}ms"><b>${p.port}</b><p>${esc(p.label)}</p><span class="tag">${name}</span></div>`;
-      }).join('') : '<p class="muted">Aucun résultat.</p>';
-    };
-    const search = $('[data-search]', root);
-    search.addEventListener('input', () => draw(search.value));
-    draw('');
-    onKeys(e => { if (e.key === 'Escape') showLobby(); });
+    $('[data-search]', root).addEventListener('input', e => { portsUi.filter = e.target.value; drawPorts(); });
+    $$('[data-p]', root).forEach(b => b.addEventListener('click', () => { portsUi.proto = b.dataset.p; drawPorts(); }));
+    $('[data-edit]', root)?.addEventListener('change', e => {
+      portsUi.edit = e.target.checked;
+      $('[data-add]', root).hidden = !portsUi.edit;
+      drawPorts();
+    });
+    $('[data-add]', root)?.addEventListener('click', () => portForm(null));
+    drawPorts();
+    keyHandler = e => { if (e.key === 'Escape' && !e.target.matches('input')) showLobby(); };
+  });
+}
+
+function drawPorts(flashPort) {
+  const list = $('[data-list]');
+  if (!list) return;
+  $$('[data-p]').forEach(b => b.classList.toggle('on', b.dataset.p === portsUi.proto));
+  const f = portsUi.filter.trim().toLowerCase();
+  const rows = S.ports.filter(p =>
+    (!f || String(p.port).includes(f) || p.label.toLowerCase().includes(f)) &&
+    (portsUi.proto === 'all' || p.protocol.includes(portsUi.proto)));
+  $('[data-count]').textContent = `${plural(S.ports.length, 'port')} au programme${rows.length !== S.ports.length ? `, ${rows.length} affichés` : ''}`;
+  const edit = portsUi.edit && S.user.admin;
+  list.innerHTML = rows.length ? rows.map((p, i) => `
+    <div class="port-row${p.port === flashPort ? ' flash' : ''}" style="animation-delay:${Math.min(i, 20) * 12}ms">
+      <b>${p.port}</b>
+      <span>${esc(p.label)}</span>
+      ${protoBadges(p.protocol)}
+      ${edit ? `<span class="acts">
+        <button class="icon-btn" data-edit-port="${p.port}" title="Modifier" aria-label="Modifier le port ${p.port}">${ICONS.edit}</button>
+        <button class="icon-btn danger" data-del-port="${p.port}" title="Supprimer" aria-label="Supprimer le port ${p.port}">${ICONS.trash}</button>
+      </span>` : '<span></span>'}
+    </div>`).join('') : '<div class="empty">Aucun port ne correspond.</div>';
+  $$('[data-edit-port]', list).forEach(b => b.addEventListener('click', () => portForm(S.ports.find(p => p.port === Number(b.dataset.editPort)))));
+  $$('[data-del-port]', list).forEach(b => b.addEventListener('click', async () => {
+    const p = S.ports.find(x => x.port === Number(b.dataset.delPort));
+    if (!(await confirmBox(`Supprimer le port ${p.port} ?`, `${p.label} disparaîtra des prochaines parties de tous les joueurs.`, 'Supprimer'))) return;
+    try { S.ports = (await api('DELETE', '/api/ports', { port: p.port })).ports; drawPorts(); toast(`Port ${p.port} supprimé`); }
+    catch (e) { toastError(e.message); }
+  }));
+}
+
+async function reloadPorts(flashPort) {
+  try { S.ports = (await api('GET', '/api/ports')).ports; drawPorts(flashPort); } catch { /* ignore */ }
+}
+
+function portForm(port) {
+  const editing = !!port;
+  let proto = port?.protocol || 'TCP';
+  modal(`
+    <div class="modal-head">
+      <h2>${editing ? `Modifier le port ${port.port}` : 'Ajouter un port'}</h2>
+      <button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button>
+    </div>
+    <form data-pform novalidate>
+      <div class="field"><label for="pf-port">Numéro de port</label><input class="input" id="pf-port" inputmode="numeric" maxlength="5" value="${editing ? port.port : ''}" required></div>
+      <div class="field"><label for="pf-label">Service</label><input class="input" id="pf-label" maxlength="120" value="${editing ? esc(port.label) : ''}" placeholder="Ex. MySQL" required></div>
+      <div class="field"><span class="label">Protocole de transport</span>
+        <div class="segmented" data-pproto>${['TCP', 'UDP', 'TCP/UDP'].map(p => `<button type="button" data-pp="${p}">${protoText(p)}</button>`).join('')}</div>
+      </div>
+      <div class="form-error" data-error></div>
+      <div class="modal-actions">
+        <button type="button" class="btn soft" data-close>Annuler</button>
+        <button type="submit" class="btn green">${editing ? 'Enregistrer' : 'Ajouter'}</button>
+      </div>
+    </form>`, bg => {
+    const num = $('#pf-port', bg);
+    const label = $('#pf-label', bg);
+    const setProto = p => { proto = p; $$('[data-pp]', bg).forEach(b => b.classList.toggle('on', b.dataset.pp === p)); };
+    setProto(proto);
+    $$('[data-pp]', bg).forEach(b => b.addEventListener('click', () => setProto(b.dataset.pp)));
+    num.addEventListener('input', () => { num.value = num.value.replace(/\D/g, ''); });
+    $$('[data-close]', bg).forEach(b => b.addEventListener('click', closeModal));
+    (editing ? label : num).focus();
+    $('[data-pform]', bg).addEventListener('submit', async e => {
+      e.preventDefault();
+      const body = { port: Number(num.value), label: label.value.trim(), protocol: proto };
+      try {
+        if (editing) S.ports = (await api('PATCH', '/api/ports', { ...body, previous: port.port })).ports;
+        else S.ports = (await api('POST', '/api/ports', body)).ports;
+        closeModal();
+        drawPorts(body.port);
+        toast(editing ? `Port ${body.port} modifié` : `Port ${body.port} ajouté`);
+      } catch (ex) { $('[data-error]', bg).textContent = ex.message; }
+    });
   });
 }
 
 /* =================================================================== */
-/* Administration des ports                                             */
+/* Administration (root)                                                */
 /* =================================================================== */
 
 async function showAdmin() {
-  if (!S.user?.admin) return showLobby();
+  if (!S.user?.root) return showLobby();
   history.replaceState(null, '', '#/admin');
-  try { S.ports = (await api('GET', '/api/ports')).ports; }
-  catch (e) { return toast(e.message, true); }
-  mount(`
+  let users;
+  try { users = (await api('GET', '/api/admin/users')).users; }
+  catch (e) { return toastError(e.message); }
+
+  mount('admin', `
   ${topbar()}
   <main class="wrap">
     <div class="page-head">
       <div>
-        <button class="btn ghost small" data-back>${ICONS.back.replace('<svg', '<svg width="16" height="16"')} Retour</button>
-        <h1 class="display" style="margin-top:16px">Gestion des ports</h1>
+        <button class="btn soft small" data-back>${ICONS.back} Accueil</button>
+        <h1>Administration</h1>
+        <p>Gestion des joueurs, des rôles et des données.</p>
       </div>
-      <input class="input search" data-search placeholder="Filtrer" aria-label="Filtrer">
     </div>
-    <div class="admin">
-      <form class="panel" data-form>
-        <span class="eyebrow" data-form-title>Nouveau port</span>
-        <div class="field" style="margin-top:14px"><label for="a-port">Numéro</label><input class="input mono" id="a-port" inputmode="numeric" maxlength="5" required></div>
-        <div class="field"><label for="a-label">Service / description</label><input class="input" id="a-label" maxlength="120" required></div>
-        <div style="display:flex;gap:8px">
-          <button class="btn small" type="submit" style="flex:1" data-save>Ajouter</button>
-          <button class="btn ghost small" type="button" data-cancel hidden>Annuler</button>
-        </div>
-      </form>
-      <div class="panel admin-list" data-list></div>
+    <div class="admin-grid">
+      <section class="card section">
+        <h2>Joueurs</h2>
+        <p data-ucount></p>
+        <div data-users></div>
+      </section>
+      <div class="stack">
+        <form class="card section" data-create novalidate>
+          <h2>Créer un joueur</h2>
+          <p>Un avatar et une couleur lui sont attribués au hasard.</p>
+          <div class="field"><label for="nu-name">Pseudo</label><input class="input" id="nu-name" maxlength="16" autocomplete="off"></div>
+          <div class="field"><label for="nu-pass">Mot de passe</label><input class="input" id="nu-pass" type="password" maxlength="128" autocomplete="new-password"></div>
+          <div class="field"><label for="nu-role">Rôle</label>
+            <select class="select" id="nu-role"><option value="user">Joueur</option><option value="admin">Administrateur</option></select>
+          </div>
+          <button class="btn green block" type="submit">Créer le compte</button>
+        </form>
+        <section class="card section danger-zone">
+          <h2>Données</h2>
+          <p>Ces actions sont définitives.</p>
+          <div class="field"><label for="rs-mode">Classement à remettre à zéro</label>
+            <select class="select" id="rs-mode">
+              <option value="all">Tous les modes</option>
+              ${MODE_KEYS.map(m => `<option value="${m}">${MODES[m].name}</option>`).join('')}
+            </select>
+          </div>
+          <button class="btn danger" data-reset-scores>Réinitialiser le classement</button>
+          <button class="btn soft" data-reset-ports style="margin-top:14px">Restaurer la liste de ports d'origine</button>
+        </section>
+      </div>
     </div>
   </main>`, root => {
     bindTopbar(root);
     $('[data-back]', root).addEventListener('click', showLobby);
-    const form = $('[data-form]', root);
-    const port = $('#a-port', root);
-    const label = $('#a-label', root);
-    let editing = null;
 
-    const reset = () => {
-      editing = null;
-      port.value = ''; label.value = '';
-      $('[data-form-title]', root).textContent = 'Nouveau port';
-      $('[data-save]', root).textContent = 'Ajouter';
-      $('[data-cancel]', root).hidden = true;
-    };
-    const draw = () => {
-      const f = $('[data-search]', root).value.trim().toLowerCase();
-      $('[data-list]', root).innerHTML = S.ports
-        .filter(p => !f || String(p.port).includes(f) || p.label.toLowerCase().includes(f))
-        .map(p => `
-          <div class="admin-row">
-            <b>${p.port}</b><span>${esc(p.label)}</span>
-            <span class="acts">
-              <button class="icon-btn" data-edit="${p.port}" title="Modifier">${ICONS.edit}</button>
-              <button class="icon-btn" data-del="${p.port}" title="Supprimer">${ICONS.trash}</button>
-            </span>
-          </div>`).join('');
-      $$('[data-edit]', root).forEach(b => b.addEventListener('click', () => {
-        const p = S.ports.find(x => x.port === Number(b.dataset.edit));
-        editing = p.port;
-        port.value = p.port; label.value = p.label;
-        $('[data-form-title]', root).textContent = `Modifier le port ${p.port}`;
-        $('[data-save]', root).textContent = 'Enregistrer';
-        $('[data-cancel]', root).hidden = false;
-        label.focus();
+    const drawUsers = list => {
+      users = list;
+      $('[data-ucount]', root).textContent = `${plural(users.length, 'compte')}, dont ${users.filter(u => u.role !== 'user').length} avec des droits d'administration.`;
+      $('[data-users]', root).innerHTML = users.map(u => `
+        <div class="user-row">
+          ${avatar(u)}
+          <div class="who"><b>${esc(u.username)}</b><small>${plural(u.games, 'partie')}, inscrit le ${dateFr(u.created_at)}</small></div>
+          ${u.role === 'root'
+            ? '<span class="role root">Super admin</span><span></span>'
+            : `<select class="select" data-role="${esc(u.username)}" aria-label="Rôle de ${esc(u.username)}">
+                <option value="user"${u.role === 'user' ? ' selected' : ''}>Joueur</option>
+                <option value="admin"${u.role === 'admin' ? ' selected' : ''}>Administrateur</option>
+              </select>
+              <span class="acts">
+                <button class="icon-btn" data-pass="${esc(u.username)}" title="Changer le mot de passe">${ICONS.key}</button>
+                <button class="icon-btn" data-wipe="${esc(u.username)}" title="Effacer ses scores">${ICONS.eraser}</button>
+                <button class="icon-btn danger" data-del="${esc(u.username)}" title="Supprimer le compte">${ICONS.trash}</button>
+              </span>`}
+        </div>`).join('');
+
+      $$('[data-role]', root).forEach(s => s.addEventListener('change', async () => {
+        try {
+          drawUsers((await api('PATCH', '/api/admin/users', { username: s.dataset.role, role: s.value })).users);
+          toast(`${s.dataset.role} est maintenant ${s.value === 'admin' ? 'administrateur' : 'joueur'}`);
+        } catch (e) { toastError(e.message); }
+      }));
+      $$('[data-pass]', root).forEach(b => b.addEventListener('click', () => {
+        const name = b.dataset.pass;
+        modal(`
+          <div class="modal-head"><h2>Mot de passe de ${esc(name)}</h2><button class="icon-btn" data-close>${ICONS.close}</button></div>
+          <form data-pw novalidate>
+            <div class="field"><label for="pw-new">Nouveau mot de passe</label><input class="input" id="pw-new" type="password" autocomplete="new-password"></div>
+            <div class="form-error" data-error></div>
+            <div class="modal-actions"><button type="button" class="btn soft" data-close>Annuler</button><button class="btn green" type="submit">Changer</button></div>
+          </form>`, bg => {
+          $$('[data-close]', bg).forEach(x => x.addEventListener('click', closeModal));
+          $('#pw-new', bg).focus();
+          $('[data-pw]', bg).addEventListener('submit', async e => {
+            e.preventDefault();
+            try {
+              await api('PATCH', '/api/admin/users', { username: name, password: $('#pw-new', bg).value });
+              closeModal();
+              toast(`Mot de passe de ${name} changé`);
+            } catch (ex) { $('[data-error]', bg).textContent = ex.message; }
+          });
+        });
+      }));
+      $$('[data-wipe]', root).forEach(b => b.addEventListener('click', async () => {
+        const name = b.dataset.wipe;
+        if (!(await confirmBox(`Effacer les scores de ${name} ?`, 'Toutes ses parties seront retirées du classement.', 'Effacer'))) return;
+        try { drawUsers((await api('POST', '/api/admin/reset-scores', { username: name })).users); toast(`Scores de ${name} effacés`); }
+        catch (e) { toastError(e.message); }
       }));
       $$('[data-del]', root).forEach(b => b.addEventListener('click', async () => {
-        const p = Number(b.dataset.del);
-        if (!(await confirmBox(`Supprimer le port ${p} ?`, 'Supprimer'))) return;
-        try { S.ports = (await api('DELETE', '/api/ports', { port: p })).ports; draw(); toast(`Port ${p} supprimé`); }
-        catch (e) { toast(e.message, true); }
+        const name = b.dataset.del;
+        if (!(await confirmBox(`Supprimer ${name} ?`, 'Le compte et tous ses scores seront supprimés définitivement.', 'Supprimer'))) return;
+        try { drawUsers((await api('DELETE', '/api/admin/users', { username: name })).users); toast(`Compte ${name} supprimé`); }
+        catch (e) { toastError(e.message); }
       }));
     };
-    port.addEventListener('input', () => { port.value = port.value.replace(/\D/g, ''); });
-    $('[data-search]', root).addEventListener('input', draw);
-    $('[data-cancel]', root).addEventListener('click', reset);
-    form.addEventListener('submit', async e => {
+    drawUsers(users);
+
+    $('[data-create]', root).addEventListener('submit', async e => {
       e.preventDefault();
+      const name = $('#nu-name', root);
+      const pass = $('#nu-pass', root);
       try {
-        const body = { port: Number(port.value), label: label.value };
-        if (editing !== null) body.previous = editing;
-        else if (S.ports.some(p => p.port === body.port)) return toast(`Le port ${body.port} existe déjà`, true);
-        S.ports = (await api('PUT', '/api/ports', body)).ports;
-        toast(editing !== null ? 'Port modifié' : 'Port ajouté');
-        reset(); draw();
-      } catch (ex) { toast(ex.message, true); }
+        drawUsers((await api('POST', '/api/admin/users', { username: name.value.trim(), password: pass.value, role: $('#nu-role', root).value })).users);
+        toast(`Compte ${name.value.trim()} créé`);
+        name.value = ''; pass.value = '';
+      } catch (ex) { toastError(ex.message); }
     });
-    draw();
+
+    $('[data-reset-scores]', root).addEventListener('click', async () => {
+      const mode = $('#rs-mode', root).value;
+      const label = mode === 'all' ? 'de tous les modes' : `du mode ${MODES[mode].name}`;
+      if (!(await confirmBox('Réinitialiser le classement ?', `Tous les scores ${label} seront supprimés définitivement.`, 'Réinitialiser'))) return;
+      try { drawUsers((await api('POST', '/api/admin/reset-scores', { mode })).users); toast('Classement réinitialisé'); }
+      catch (ex) { toastError(ex.message); }
+    });
+
+    $('[data-reset-ports]', root).addEventListener('click', async () => {
+      if (!(await confirmBox('Restaurer les ports ?', "La liste actuelle sera remplacée par les 27 ports d'origine. Les ajouts et modifications seront perdus.", 'Restaurer'))) return;
+      try { await api('POST', '/api/admin/reset-ports'); toast("Liste de ports d'origine restaurée"); }
+      catch (ex) { toastError(ex.message); }
+    });
   });
 }
-
-/* =================================================================== */
-/* Fond anime : paquets qui circulent sur la grille                     */
-/* =================================================================== */
-
-(function traffic() {
-  const cv = $('#traffic');
-  if (reducedMotion || !cv.getContext) return;
-  const ctx = cv.getContext('2d');
-  const GRID = 48;
-  const COLORS = ['255,95,31', '242,177,52', '61,139,217', '63,207,142'];
-  let w, h, dpr, packets = [];
-  const resize = () => {
-    dpr = Math.min(devicePixelRatio || 1, 2);
-    w = innerWidth; h = innerHeight;
-    cv.width = w * dpr; cv.height = h * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  };
-  const spawn = () => {
-    const horiz = Math.random() < 0.5;
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    const lane = Math.floor(Math.random() * ((horiz ? h : w) / GRID)) * GRID;
-    const start = dir > 0 ? -60 : (horiz ? w : h) + 60;
-    return { horiz, dir, lane, pos: start, speed: 0.6 + Math.random() * 1.6, color: COLORS[Math.floor(Math.random() * COLORS.length)], len: 30 + Math.random() * 70 };
-  };
-  resize();
-  addEventListener('resize', resize);
-  packets = Array.from({ length: 9 }, spawn).map(p => { p.pos = Math.random() * (p.horiz ? w : h); return p; });
-  let last = performance.now();
-  const frame = t => {
-    const dt = Math.min(50, t - last) / 16.7;
-    last = t;
-    ctx.clearRect(0, 0, w, h);
-    for (let i = 0; i < packets.length; i++) {
-      const p = packets[i];
-      p.pos += p.speed * p.dir * dt;
-      const limit = p.horiz ? w : h;
-      if (p.pos < -150 || p.pos > limit + 150) { packets[i] = spawn(); continue; }
-      const tail = p.pos - p.len * p.dir;
-      const g = p.horiz ? ctx.createLinearGradient(tail, 0, p.pos, 0) : ctx.createLinearGradient(0, tail, 0, p.pos);
-      g.addColorStop(0, `rgba(${p.color},0)`);
-      g.addColorStop(1, `rgba(${p.color},.35)`);
-      ctx.fillStyle = g;
-      if (p.horiz) ctx.fillRect(Math.min(tail, p.pos), p.lane - 0.5, p.len, 1);
-      else ctx.fillRect(p.lane - 0.5, Math.min(tail, p.pos), 1, p.len);
-      ctx.fillStyle = `rgba(${p.color},.8)`;
-      if (p.horiz) ctx.fillRect(p.pos - 1.5, p.lane - 1.5, 3, 3);
-      else ctx.fillRect(p.lane - 1.5, p.pos - 1.5, 3, 3);
-    }
-    requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
-})();
 
 /* =================================================================== */
 /* Demarrage                                                            */
@@ -1137,8 +1364,9 @@ async function showAdmin() {
     if (!me.user) return showAuth();
     S.user = me.user;
     S.stats = me.stats;
-    if (location.hash === '#/fiche') return showSheet();
-    if (location.hash === '#/admin' && me.user.admin) return showAdmin();
+    startEvents();
+    if (location.hash === '#/ports') return showPorts();
+    if (location.hash === '#/admin' && me.user.root) return showAdmin();
     showLobby();
   } catch {
     showAuth();
