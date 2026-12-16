@@ -274,7 +274,11 @@ function applyMe(me) {
   S.ach = me.achievements || S.ach;
   S.mastery = me.mastery || null;
   S.scopes = me.scopes || [];
+  S.tracks = me.tracks || [];
 }
+
+const teamChips = teams => (teams || []).map(t => `<span class="team-chip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('');
+const teamOfScope = s => (S.user?.teams || []).find(t => 'g' + t.id === s);
 
 async function refreshMe() {
   const me = await api('GET', '/api/me');
@@ -529,7 +533,8 @@ function startEvents() {
   on('presence', () => Duel.presence());
   on('duel-invite', d => Duel.onInvite(d));
   on('duel-cancel', d => Duel.onCancel(d));
-  on('duel-declined', d => Duel.onDeclined(d));
+  on('duel-room', d => Duel.onRoom(d));
+  on('duel-closed', d => Duel.onClosed(d));
   on('duel-start', d => Duel.onStart(d));
   on('duel-progress', d => Duel.onProgress(d));
   on('duel-end', d => Duel.onEnd(d));
@@ -719,7 +724,7 @@ async function showLobby() {
 
 function scopeLabel(s) {
   if (s === 'global') return 'Général';
-  if (s === 'group') return S.user.team?.name || 'Mon groupe';
+  if (s[0] === 'g') return teamOfScope(s)?.name || 'Mon groupe';
   return 'Mes scores';
 }
 
@@ -865,10 +870,10 @@ function renderLobby() {
       <span class="tile-icon">${ICONS.list}</span>
       <span><b>Liste des ports</b><small>${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ports et leurs paliers</small></span>
     </button>`);
-  if (!guest && S.perms.track_group && S.user.team) tiles.push(`
+  if (!guest && S.tracks?.length) tiles.push(`
     <button class="tile" data-go-group>
       <span class="tile-icon blue">${glyph('users')}</span>
-      <span><b>Mon groupe</b><small>Suivre la progression de ${esc(S.user.team.name)}</small></span>
+      <span><b>${S.tracks.length > 1 ? 'Mes groupes' : 'Mon groupe'}</b><small>Suivre la progression de ${S.tracks.length > 1 ? plural(S.tracks.length, 'groupe') : esc(S.tracks[0].name)}</small></span>
     </button>`);
   if (!guest && S.user.super && !root) tiles.push(`
     <button class="tile" data-go-admin>
@@ -965,11 +970,11 @@ function runBeat(root) {
     const info = S.overview?.modes?.[m] || {};
     const pick = info.week || info.record;
     const self = S.scopes[0] === 'self';
-    const group = S.scopes[0] === 'group';
+    const group = teamOfScope(S.scopes[0]);
     $$('[data-beat]', root).forEach(b => b.classList.toggle('on', b.dataset.beat === m));
     $('[data-beat-title]', root).textContent = self
       ? (info.week ? 'Ton record cette semaine' : 'Ton record à battre')
-      : `${info.week ? 'Score à battre cette semaine' : 'Record à battre'}${group ? ` dans ${S.user.team?.name || 'ton groupe'}` : ''}`;
+      : `${info.week ? 'Score à battre cette semaine' : 'Record à battre'}${group ? ` dans ${group.name}` : ''}`;
     const scoreEl = $('[data-beat-score]', root);
     const target = pick ? pick.score : 0;
     countUp(scoreEl, animate ? 0 : lastScore, target, animate ? 700 : 0);
@@ -1013,7 +1018,7 @@ async function loadBoard() {
   $$('[data-bmode]').forEach(b => b.classList.toggle('on', b.dataset.bmode === mode));
   $$('[data-scope]').forEach(b => b.classList.toggle('on', b.dataset.scope === scope));
   const title = $('[data-rtitle]');
-  if (title) title.textContent = scope === 'self' ? 'Mes scores' : scope === 'group' ? 'Classement du groupe' : 'Classement';
+  if (title) title.textContent = scope === 'self' ? 'Mes scores' : teamOfScope(scope) ? 'Classement du groupe' : 'Classement';
   const list = $('[data-rows]');
   if (!list) return;
   try {
@@ -1097,7 +1102,7 @@ function openProfile() {
       <h2>Mon profil</h2>
       <button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button>
     </div>
-    ${S.user.team ? `<div class="team-chip" style="--c:${esc(S.user.team.color)}"><i></i>${esc(S.user.team.name)}</div>` : ''}
+    ${S.user.teams?.length ? `<div class="team-chips">${teamChips(S.user.teams)}</div>` : ''}
     <div class="my-stats">
       <div><b>${fmt(games)}</b><span>Parties</span></div>
       <div><b>${pct(correct, answered)} %</b><span>Précision</span></div>

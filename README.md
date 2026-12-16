@@ -14,32 +14,33 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 - Points bonus selon la rapidité, multiplicateur de série jusqu'à x3, aide qui divise les points par deux.
 - Défi du jour : la même série de questions pour tout le monde, une seule tentative par jour, classement du jour, de la semaine et série de jours consécutifs.
 - Révision ciblée : les ports ratés ou jamais vus reviennent en priorité, une erreur remet le port un peu plus loin dans la série.
-- Duels en direct : invitation d'un joueur connecté, mêmes questions au même moment, progression de l'adversaire visible en temps réel, abandon égale défaite.
-- Succès : 18 badges bronze, argent et or à débloquer.
+- Duels en direct de 2 à 20 joueurs : on coche un ou plusieurs joueurs connectés, chacun accepte ou refuse, la partie démarre dès que tout le monde a répondu (ou quand l'hôte la lance). Mêmes questions au même moment, classement en direct pendant la partie, podium à la fin. Un abandon classe le joueur dernier.
+- Succès : 19 badges bronze, argent et or à débloquer.
 - Progression port par port : taux de réussite, série en cours, ports maîtrisés, en cours, à revoir ou jamais vus.
-- Classement par mode sur 7 jours ou depuis toujours, général ou limité à son groupe.
+- Classement par mode sur 7 jours ou depuis toujours, général ou limité à l'un de ses groupes.
 - Profil des joueurs : records, duels, défis et succès.
 
 ### Groupes et droits
 
-- Les joueurs peuvent être rangés dans des groupes (une classe, une équipe, des formateurs).
+- Les joueurs peuvent être rangés dans un ou plusieurs groupes (une classe, une équipe, des formateurs).
 - Chaque groupe a ses propres droits, activables un par un : modes de jeu, paliers, aides, duels (dans le groupe ou en dehors), classement général et de groupe, apparition dans le classement général, consultation des profils, suivi de la progression du groupe, modification de la liste des ports.
+- Un joueur membre de plusieurs groupes cumule leurs droits : un droit est accordé dès qu'un de ses groupes l'accorde.
 - Les joueurs sans groupe suivent des droits par défaut, eux aussi réglables.
-- Un membre qui a le droit de suivi voit la progression détaillée de chaque membre de son groupe.
+- Le suivi de progression et le classement de groupe restent propres à chaque groupe : un formateur ne suit que les groupes qui lui donnent ce droit.
 
 ### Statuts
 
-- Joueur : droits de son groupe, ou droits par défaut.
+- Joueur : droits cumulés de ses groupes, ou droits par défaut.
 - Joueur isolé : ne voit que ses propres scores, n'apparaît nulle part, pas de duel.
-- Administrateur : droits de son groupe, plus la modification de la liste des ports.
+- Administrateur : droits de ses groupes, plus la modification de la liste des ports.
 - Super admin : tous les droits et accès à l'administration. Seul `root` peut nommer ou retirer un super admin.
 - `root` : compte d'administration, ne joue pas, ne fait partie d'aucun groupe et ne peut pas être supprimé.
 
 ### Administration
 
-- Joueurs : création, statut, groupe, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
+- Joueurs : création, statut, groupes, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
 - Groupes : création, nom, couleur, membres et droits détaillés, enregistrés immédiatement.
-- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès.
+- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, affichage des statuts sur les profils (désactivé par défaut, les statuts ne sont alors visibles que dans l'administration).
 - Données : remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 

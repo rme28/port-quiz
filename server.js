@@ -80,15 +80,19 @@ db.exec(`
     unlocked_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, code)
   );
-  CREATE TABLE IF NOT EXISTS duels (
+  CREATE TABLE IF NOT EXISTS matches (
     id INTEGER PRIMARY KEY,
-    a_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    b_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    a_score INTEGER NOT NULL,
-    b_score INTEGER NOT NULL,
-    winner_id INTEGER,
-    forfeit INTEGER NOT NULL DEFAULT 0,
+    players INTEGER NOT NULL,
     created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS match_players (
+    match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    score INTEGER NOT NULL,
+    place INTEGER NOT NULL,
+    won INTEGER NOT NULL DEFAULT 0,
+    forfeit INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (match_id, user_id)
   );
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -121,6 +125,41 @@ if (!columns('scores').includes('level')) db.exec('ALTER TABLE scores ADD COLUMN
 if (!columns('scores').includes('day')) db.exec('ALTER TABLE scores ADD COLUMN day TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS scores_day ON scores(mode, day)');
 db.exec('CREATE INDEX IF NOT EXISTS users_team ON users(team_id)');
+db.exec(`
+  CREATE TABLE IF NOT EXISTS user_teams (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, team_id)
+  );
+  CREATE INDEX IF NOT EXISTS user_teams_team ON user_teams(team_id);
+  CREATE INDEX IF NOT EXISTS match_players_user ON match_players(user_id);
+`);
+
+/* Un joueur peut appartenir a plusieurs groupes : l'ancienne colonne team_id passe dans user_teams */
+db.exec(`INSERT OR IGNORE INTO user_teams (user_id, team_id)
+  SELECT id, team_id FROM users WHERE team_id IS NOT NULL AND role != 'root'`);
+db.exec('UPDATE users SET team_id = NULL WHERE team_id IS NOT NULL');
+
+/* Les anciens duels a deux deviennent des salles, qui acceptent maintenant jusqu'a 20 joueurs */
+if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'duels'").get()) {
+  db.exec('BEGIN');
+  try {
+    const addMatch = db.prepare('INSERT INTO matches (players, created_at) VALUES (2, ?)');
+    const addPlayer = db.prepare('INSERT INTO match_players (match_id, user_id, score, place, won, forfeit) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const d of db.prepare('SELECT * FROM duels ORDER BY id').all()) {
+      const id = Number(addMatch.run(d.created_at).lastInsertRowid);
+      for (const [uid, score, other] of [[d.a_id, d.a_score, d.b_id], [d.b_id, d.b_score, d.a_id]]) {
+        const won = d.winner_id === uid ? 1 : 0;
+        addPlayer.run(id, uid, score, d.winner_id == null || won ? 1 : 2, won, d.forfeit && d.winner_id === other ? 1 : 0);
+      }
+    }
+    db.exec('DROP TABLE duels');
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
 
 function seedPorts() {
   db.exec('DELETE FROM ports');
@@ -129,20 +168,24 @@ function seedPorts() {
 }
 if (db.prepare('SELECT COUNT(*) n FROM ports').get().n === 0) seedPorts();
 
-const BOARD_COLS = 'u.id AS uid, u.username, u.avatar, u.color, u.role, u.team_id';
+const BOARD_COLS = 'u.id AS uid, u.username, u.avatar, u.color, u.role';
 
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
-  usersOfTeam: db.prepare("SELECT * FROM users WHERE team_id = ? AND role != 'root' ORDER BY username"),
-  insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, team_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  usersOfTeam: db.prepare(`SELECT u.* FROM users u JOIN user_teams m ON m.user_id = u.id
+    WHERE m.team_id = ? AND u.role != 'root' ORDER BY u.username`),
+  insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   updateLook: db.prepare('UPDATE users SET avatar = ?, color = ? WHERE id = ?'),
   updateRole: db.prepare('UPDATE users SET role = ? WHERE id = ?'),
-  updateTeam: db.prepare('UPDATE users SET team_id = ? WHERE id = ?'),
+  memberships: db.prepare('SELECT user_id, team_id FROM user_teams'),
+  joinTeam: db.prepare('INSERT OR IGNORE INTO user_teams (user_id, team_id) VALUES (?, ?)'),
+  leaveTeam: db.prepare('DELETE FROM user_teams WHERE user_id = ? AND team_id = ?'),
+  leaveTeams: db.prepare('DELETE FROM user_teams WHERE user_id = ?'),
   updatePass: db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?'),
   deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
   listUsers: db.prepare(`
-    SELECT u.username, u.avatar, u.color, u.role, u.team_id, u.created_at,
+    SELECT u.id, u.username, u.avatar, u.color, u.role, u.created_at,
       (SELECT COUNT(*) FROM scores s WHERE s.user_id = u.id AND s.total > 0) AS games,
       (SELECT MAX(s.created_at) FROM scores s WHERE s.user_id = u.id) AS last_game
     FROM users u
@@ -216,10 +259,10 @@ const q = {
   deleteAchUser: db.prepare('DELETE FROM achievements WHERE user_id = ?'),
   deleteAchAll: db.prepare('DELETE FROM achievements'),
 
-  insertDuel: db.prepare('INSERT INTO duels (a_id, b_id, a_score, b_score, winner_id, forfeit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
-  duelStats: db.prepare(`SELECT COUNT(*) AS played, SUM(CASE WHEN winner_id = ? THEN 1 ELSE 0 END) AS wins
-    FROM duels WHERE a_id = ? OR b_id = ?`),
-  deleteDuelsAll: db.prepare('DELETE FROM duels'),
+  insertMatch: db.prepare('INSERT INTO matches (players, created_at) VALUES (?, ?)'),
+  insertMatchPlayer: db.prepare('INSERT INTO match_players (match_id, user_id, score, place, won, forfeit) VALUES (?, ?, ?, ?, ?, ?)'),
+  duelStats: db.prepare('SELECT COUNT(*) AS played, COALESCE(SUM(won), 0) AS wins FROM match_players WHERE user_id = ?'),
+  deleteDuelsAll: db.prepare('DELETE FROM matches'),
 
   setting: db.prepare('SELECT value FROM settings WHERE key = ?'),
   setSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
@@ -240,6 +283,7 @@ const SETTINGS_SPEC = {
   duelQuestions: { section: 'Duels', type: 'int', def: 10, min: 5, max: 30, unit: 'questions', label: 'Longueur d\'un duel' },
   chronoSeconds: { section: 'Chrono', type: 'int', def: 120, min: 30, max: 600, unit: 'secondes', label: 'Durée d\'une partie' },
   chronoPenalty: { section: 'Chrono', type: 'int', def: 5, min: 0, max: 30, unit: 'secondes', label: 'Pénalité par erreur' },
+  showRoles: { section: 'Profils', type: 'bool', def: false, label: 'Afficher les statuts', desc: 'Badges Administrateur et Super admin visibles sur les profils. Sinon, seule l\'administration les montre.' },
   hints: { section: 'Partie', type: 'bool', def: true, label: 'Aides autorisées', desc: 'Indice et 50/50, qui divisent les points par deux.' },
   achievements: { section: 'Partie', type: 'bool', def: true, label: 'Succès', desc: 'Badges à débloquer en jouant.' },
 };
@@ -254,7 +298,7 @@ const PERMS = [
   { key: 'level_3', cat: 'Difficulté', label: 'Palier Expert', desc: 'Tous les ports, y compris les plus rares', def: true },
   { key: 'hints', cat: 'Difficulté', label: 'Aides en partie', desc: 'Indice et 50/50', def: true },
   { key: 'duel', cat: 'Duels', label: 'Lancer et accepter des duels', def: true },
-  { key: 'duel_outside', cat: 'Duels', label: 'Défier hors de son groupe', desc: 'Sinon, uniquement entre membres du même groupe', def: true },
+  { key: 'duel_outside', cat: 'Duels', label: 'Défier hors de ses groupes', desc: 'Sinon, uniquement avec des joueurs qui partagent un groupe', def: true },
   { key: 'board_global', cat: 'Classement et visibilité', label: 'Voir le classement général', def: true },
   { key: 'board_group', cat: 'Classement et visibilité', label: 'Voir le classement du groupe', def: true },
   { key: 'appear_global', cat: 'Classement et visibilité', label: 'Apparaître dans le classement général', def: true },
@@ -302,8 +346,27 @@ function loadTeams() {
     try { perms = JSON.parse(t.perms); } catch { /* droits illisibles, valeurs par defaut */ }
     return [t.id, { id: t.id, name: t.name, color: t.color, perms: normPerms(perms), created_at: t.created_at }];
   }));
+  loadMemberships();
+}
+
+/* Appartenances gardees en memoire : les classements les consultent pour chaque ligne */
+let memberOf = new Map();
+function loadMemberships() {
+  memberOf = new Map();
+  for (const r of q.memberships.all()) {
+    if (!memberOf.has(r.user_id)) memberOf.set(r.user_id, []);
+    memberOf.get(r.user_id).push(r.team_id);
+  }
 }
 loadTeams();
+
+const teamIdsOf = u => (u ? (memberOf.get(u.id) || []).filter(id => teams.has(id)) : []);
+const teamsOf = u => teamIdsOf(u).map(id => teams.get(id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+const teamCards = u => teamsOf(u).map(t => teamCard(t.id));
+function sharedTeams(a, b) {
+  const other = new Set(teamIdsOf(b));
+  return teamsOf(a).filter(t => other.has(t.id));
+}
 
 const isSuper = u => !!u && (u.role === 'root' || u.role === 'superadmin');
 
@@ -321,8 +384,10 @@ function permsOf(u) {
   } else if (isSuper(u)) {
     for (const k of PERM_KEYS) out[k] = true;
   } else {
-    const t = u.team_id != null ? teams.get(u.team_id) : null;
-    Object.assign(out, t ? t.perms : defaultPerms);
+    /* Plusieurs groupes : un droit est accorde des qu'un des groupes l'accorde */
+    const mine = teamsOf(u);
+    if (!mine.length) Object.assign(out, defaultPerms);
+    else for (const k of PERM_KEYS) out[k] = mine.some(t => t.perms[k]);
     if (u.role === 'admin') out.ports_edit = true;
     if (u.role === 'isolated') for (const k of HIDDEN_FOR_ISOLATED) out[k] = false;
   }
@@ -334,6 +399,19 @@ function permsOf(u) {
   if (!settings.duels) out.duel = false;
   if (!settings.hints) out.hints = false;
   return out;
+}
+
+/* Groupes dont un joueur peut suivre la progression */
+function trackable(u) {
+  if (!u || u.role === 'isolated') return [];
+  return isSuper(u) ? teamsOf(u) : teamsOf(u).filter(t => t.perms.track_group);
+}
+
+function canTrack(v, t) {
+  if (t.role === 'root') return false;
+  if (t.id === v.id || isSuper(v)) return true;
+  if (v.role === 'isolated') return false;
+  return sharedTeams(v, t).some(x => x.perms.track_group);
 }
 
 function publicConfig() {
@@ -365,11 +443,11 @@ function checkPassword(pw, stored) {
 /* Compte root, cree ou mis a jour au demarrage. Il ne joue pas et n'appartient a aucun groupe. */
 if (ROOT_PASSWORD) {
   const root = q.userByName.get('root');
-  if (!root) q.insertUser.run('root', hashPassword(ROOT_PASSWORD), 'crown', '#f5b82e', 'root', null, Date.now());
+  if (!root) q.insertUser.run('root', hashPassword(ROOT_PASSWORD), 'crown', '#f5b82e', 'root', Date.now());
   else {
     if (!checkPassword(ROOT_PASSWORD, root.pass_hash)) q.updatePass.run(hashPassword(ROOT_PASSWORD), root.id);
     if (root.role !== 'root') q.updateRole.run('root', root.id);
-    if (root.team_id != null) q.updateTeam.run(null, root.id);
+    q.leaveTeams.run(root.id);
   }
 } else {
   console.warn('ROOT_PASSWORD non défini : le compte root n\'est pas créé.');
@@ -387,8 +465,15 @@ function publicUser(u) {
     super: isSuper(u),
     root: u.role === 'root',
     isolated: u.role === 'isolated',
-    team: teamCard(u.team_id),
+    teams: teamCards(u),
   };
+}
+
+/* Ce que les autres voient d'un joueur : le statut n'apparait que si l'option est cochee */
+function playerCard(u) {
+  const out = { ...card(u), teams: teamCards(u) };
+  if (settings.showRoles) out.role = isSuper(u) ? 'superadmin' : u.role === 'admin' ? 'admin' : 'user';
+  return out;
 }
 
 function statsOf(userId) {
@@ -527,7 +612,7 @@ function scopesOf(u) {
   const p = permsOf(u);
   const out = [];
   if (p.board_global) out.push('global');
-  if (u.team_id != null && teams.has(u.team_id) && p.board_group) out.push('group');
+  for (const t of teamsOf(u)) if (isSuper(u) || t.perms.board_group) out.push('g' + t.id);
   if (!out.length) out.push('self');
   return out;
 }
@@ -536,7 +621,7 @@ function inScope(r, scope, viewer) {
   if (r.role === 'root') return false;
   if (scope === 'self') return r.uid === viewer.id;
   if (r.role === 'isolated') return false;
-  if (scope === 'group') return viewer.team_id != null && r.team_id === viewer.team_id;
+  if (/^g\d+$/.test(scope)) return (memberOf.get(r.uid) || []).includes(Number(scope.slice(1)));
   return permsOf(r).appear_global;
 }
 
@@ -563,10 +648,10 @@ function rankIn(mode, period, viewer) {
 function canSeeProfile(v, t) {
   if (v.id === t.id || isSuper(v)) return true;
   if (t.role === 'root') return false;
+  if (canTrack(v, t)) return true;
   const p = permsOf(v);
-  if (p.track_group && v.team_id != null && v.team_id === t.team_id) return true;
   if (!p.see_profiles || v.role === 'isolated' || t.role === 'isolated') return false;
-  if (p.board_group && v.team_id != null && v.team_id === t.team_id) return true;
+  if (sharedTeams(v, t).some(x => x.perms.board_group)) return true;
   return p.board_global && permsOf(t).appear_global;
 }
 
@@ -617,6 +702,7 @@ const ACHIEVEMENTS = [
   { code: 'daily_7', name: 'Assidu', desc: 'Relever le défi du jour 7 jours de suite', icon: 'calendar', tier: 3 },
   { code: 'duel_win', name: 'Duelliste', desc: 'Gagner un duel', icon: 'swords', tier: 1 },
   { code: 'duel_10', name: 'Gladiateur', desc: 'Gagner 10 duels', icon: 'swords', tier: 3 },
+  { code: 'duel_arena', name: 'Roi de l\'arène', desc: 'Gagner un duel à 5 joueurs ou plus', icon: 'crown', tier: 3 },
   { code: 'review_10', name: 'Studieux', desc: 'Terminer 10 révisions ciblées', icon: 'book', tier: 2 },
   { code: 'master_half', name: 'Mi-parcours', desc: 'Maîtriser la moitié des ports', icon: 'target', tier: 2 },
   { code: 'master_all', name: 'Encyclopédie', desc: 'Maîtriser tous les ports', icon: 'crown', tier: 3 },
@@ -655,7 +741,8 @@ function checkAchievements(u, game, ctx = {}) {
   if (ctx.worldRecord) c.push('record');
   if (ctx.duelWin) {
     c.push('duel_win');
-    if ((q.duelStats.get(u.id, u.id, u.id).wins || 0) >= 10) c.push('duel_10');
+    if (q.duelStats.get(u.id).wins >= 10) c.push('duel_10');
+    if (ctx.duelSize >= 5) c.push('duel_arena');
   }
   const m = masteryOf(u.id).summary;
   if (m.total && m.mastered >= Math.ceil(m.total / 2)) c.push('master_half');
@@ -887,7 +974,7 @@ function finishGame(game, { completed = false } = {}) {
     const duel = duelsLive.get(game.duelId);
     if (duel) {
       duel.done.add(u.id);
-      if (duel.done.size >= 2) resolveDuel(duel);
+      if (duelOver(duel)) resolveDuel(duel);
       if (duel.payloads) res.duelEnd = duel.payloads[u.id];
     }
     return res;
@@ -918,7 +1005,7 @@ function dropGame(game) {
   if (game.finished) return;
   if (game.mode === 'duel') {
     const duel = duelsLive.get(game.duelId);
-    if (duel) return resolveDuel(duel, game.userId);
+    if (duel) return forfeitDuel(duel, game.userId);
     games.delete(game.id);
   } else if (game.mode === 'daily' && !game.guest) finishGame(game);
   else games.delete(game.id);
@@ -937,22 +1024,88 @@ function activeGameOf(userId) {
 /* Duels en direct                                                     */
 /* ------------------------------------------------------------------ */
 
-const invites = new Map();
+const rooms = new Map();
 const duelsLive = new Map();
 const DUEL_MAX_MS = 5 * 60e3;
+const ROOM_MAX = 20;
+const INVITE_MS = 30e3;
 
 function canDuel(a, b) {
   if (!a || !b || a.id === b.id || a.role === 'root' || b.role === 'root') return false;
   const pa = permsOf(a);
   const pb = permsOf(b);
   if (!pa.duel || !pb.duel) return false;
-  if ((a.team_id ?? 0) === (b.team_id ?? 0)) return true;
+  const ta = teamIdsOf(a);
+  const tb = teamIdsOf(b);
+  if (!ta.length && !tb.length) return true;
+  if (ta.some(id => tb.includes(id))) return true;
   return pa.duel_outside && pb.duel_outside;
 }
 
-function startDuel(a, b) {
-  dropGamesOf(a.id);
-  dropGamesOf(b.id);
+/* ---- Salle d'attente : l'hote invite jusqu'a 19 joueurs, la partie part quand tout le monde a repondu */
+
+function roomView(room) {
+  return {
+    id: room.id,
+    host: room.cards.get(room.hostId),
+    players: [...room.slots].map(([uid, state]) => ({ ...room.cards.get(uid), state })),
+    expiresIn: Math.max(0, room.expires - Date.now()),
+  };
+}
+
+function roomPush(room) {
+  const view = roomView(room);
+  sendTo(room.hostId, 'duel-room', view);
+  for (const [uid, state] of room.slots) if (state === 'in') sendTo(uid, 'duel-room', view);
+}
+
+function closeRoom(room, reason) {
+  if (!rooms.has(room.id)) return;
+  rooms.delete(room.id);
+  clearTimeout(room.timer);
+  for (const [uid, state] of room.slots) if (state !== 'out') sendTo(uid, 'duel-cancel', { id: room.id, reason });
+  if (reason !== 'host') sendTo(room.hostId, 'duel-closed', { id: room.id, reason });
+}
+
+function leaveRooms(userId, except) {
+  for (const room of [...rooms.values()]) {
+    if (room.id === except) continue;
+    if (room.hostId === userId) closeRoom(room, 'host');
+    else if (room.slots.get(userId) === 'in') {
+      room.slots.set(userId, 'out');
+      checkRoom(room);
+    }
+  }
+}
+
+function checkRoom(room) {
+  if (!rooms.has(room.id)) return;
+  const states = [...room.slots.values()];
+  if (states.includes('pending')) return roomPush(room);
+  if (states.includes('in')) return launchRoom(room);
+  closeRoom(room, 'declined');
+}
+
+function launchRoom(room) {
+  rooms.delete(room.id);
+  clearTimeout(room.timer);
+  const online = onlineIds();
+  const ids = [room.hostId, ...[...room.slots].filter(([, s]) => s === 'in').map(([uid]) => uid)];
+  for (const [uid, state] of room.slots) if (state === 'pending') sendTo(uid, 'duel-cancel', { id: room.id, reason: 'started' });
+  const players = ids.map(id => q.userById.get(id)).filter(u => u && online.has(u.id));
+  if (players.length < 2 || !players.some(u => u.id === room.hostId)) {
+    for (const u of players) sendTo(u.id, 'duel-cancel', { id: room.id, reason: 'empty' });
+    if (!players.some(u => u.id === room.hostId)) return;
+    return sendTo(room.hostId, 'duel-closed', { id: room.id, reason: 'empty' });
+  }
+  for (const u of players) leaveRooms(u.id, room.id);
+  startDuel(players);
+}
+
+/* ---- Partie */
+
+function startDuel(players) {
+  for (const u of players) dropGamesOf(u.id);
   let pool = q.ports.all().filter(p => p.level <= 2);
   if (pool.length < 4) pool = q.ports.all();
   const n = Math.min(settings.duelQuestions, pool.length);
@@ -960,16 +1113,17 @@ function startDuel(a, b) {
   const now = Date.now();
   const duel = {
     id: crypto.randomBytes(12).toString('base64url'),
-    players: [a.id, b.id],
+    players: players.map(u => u.id),
     games: {},
     done: new Set(),
+    out: new Set(),
     total: n,
     startedAt: now,
-    startsAt: now + 4200,
+    startsAt: now + 4200 + Math.min(players.length, 20) * 60,
     resolved: false,
   };
   const first = {};
-  for (const u of [a, b]) {
+  for (const u of players) {
     const g = newGame(u, 'duel', { pool, script, level: 0, mult: 1, perms: permsOf(u) });
     g.duelId = duel.id;
     first[u.id] = buildQuestion(g);
@@ -979,18 +1133,52 @@ function startDuel(a, b) {
   duelsLive.set(duel.id, duel);
   duel.timer = setTimeout(() => resolveDuel(duel), DUEL_MAX_MS);
   duel.timer.unref();
-  for (const [me, them] of [[a, b], [b, a]]) {
+  const cards = players.map(card);
+  for (const me of players) {
     const g = duel.games[me.id];
     sendTo(me.id, 'duel-start', {
       duelId: duel.id,
       gameId: g.id,
-      opponent: card(them),
+      players: cards,
       question: first[me.id],
       state: gameState(g),
       startsIn: duel.startsAt - Date.now(),
       total: n,
     });
   }
+}
+
+function duelOver(duel) {
+  const alive = duel.players.filter(id => !duel.out.has(id));
+  return alive.length <= 1 || alive.every(id => duel.done.has(id));
+}
+
+function duelProgress(duel, game, extra = {}) {
+  const u = q.userById.get(game.userId);
+  const payload = {
+    duelId: duel.id,
+    username: u ? u.username : '',
+    answered: game.answered,
+    score: game.score,
+    correct: game.correct,
+    total: duel.total,
+    ...extra,
+  };
+  for (const id of duel.players) if (id !== game.userId) sendTo(id, 'duel-progress', payload);
+}
+
+/* Un abandon classe le joueur dernier ; s'il ne reste qu'un joueur en lice, le duel se termine */
+function forfeitDuel(duel, userId) {
+  if (duel.resolved || duel.out.has(userId)) return;
+  duel.out.add(userId);
+  const g = duel.games[userId];
+  if (g && !g.finished) {
+    g.finished = true;
+    games.delete(g.id);
+    g.result = { mode: 'duel', duel: true, score: g.score, correct: g.correct, answered: g.answered, mistakes: g.mistakes };
+  }
+  if (g) duelProgress(duel, g, { forfeit: true });
+  if (duelOver(duel)) resolveDuel(duel);
 }
 
 function sideOf(g, u) {
@@ -1005,49 +1193,56 @@ function sideOf(g, u) {
   };
 }
 
-function resolveDuel(duel, forfeitId = null) {
+function resolveDuel(duel) {
   if (duel.resolved) return;
   duel.resolved = true;
   clearTimeout(duel.timer);
   duelsLive.delete(duel.id);
-  const [aId, bId] = duel.players;
-  const ga = duel.games[aId];
-  const gb = duel.games[bId];
-  for (const g of [ga, gb]) {
+  for (const g of Object.values(duel.games)) {
     if (!g.finished) {
       g.finished = true;
       games.delete(g.id);
       g.result = { mode: 'duel', duel: true, score: g.score, correct: g.correct, answered: g.answered, mistakes: g.mistakes };
     }
   }
-  let winner = null;
-  if (forfeitId) winner = forfeitId === aId ? bId : aId;
-  else if (ga.score !== gb.score) winner = ga.score > gb.score ? aId : bId;
-  const ua = q.userById.get(aId);
-  const ub = q.userById.get(bId);
-  if (ua && ub) q.insertDuel.run(aId, bId, ga.score, gb.score, winner, forfeitId ? 1 : 0, Date.now());
+  const rows = duel.players.map(id => ({ id, g: duel.games[id], u: q.userById.get(id), forfeit: duel.out.has(id) }));
+  rows.sort((a, b) => a.forfeit - b.forfeit || b.g.score - a.g.score || b.g.correct - a.g.correct);
+  rows.forEach((r, i) => {
+    const prev = rows[i - 1];
+    r.place = prev && prev.forfeit === r.forfeit && prev.g.score === r.g.score ? prev.place : i + 1;
+  });
+  const leaders = rows.filter(r => r.place === 1 && !r.forfeit);
+  for (const r of rows) r.won = leaders.length === 1 && leaders[0] === r;
+
+  const known = rows.filter(r => r.u);
+  if (known.length >= 2) {
+    const now = Date.now();
+    const matchId = Number(q.insertMatch.run(rows.length, now).lastInsertRowid);
+    for (const r of known) q.insertMatchPlayer.run(matchId, r.id, r.g.score, r.place, r.won ? 1 : 0, r.forfeit ? 1 : 0);
+  }
+
+  const ranking = rows.map(r => ({ ...sideOf(r.g, r.u), place: r.place, forfeit: r.forfeit, won: r.won }));
   duel.payloads = {};
-  for (const [uid, me, g, og, other] of [[aId, ua, ga, gb, ub], [bId, ub, gb, ga, ua]]) {
-    if (!me) continue;
+  for (const r of known) {
     const payload = {
       duelId: duel.id,
       total: duel.total,
-      winner: winner == null ? 'tie' : winner === uid ? 'you' : 'them',
-      forfeit: forfeitId ? (forfeitId === uid ? 'you' : 'them') : null,
-      you: sideOf(g, me),
-      them: sideOf(og, other),
-      mistakes: g.mistakes,
-      unlocked: checkAchievements(me, g, { duelWin: winner === uid }),
+      size: rows.length,
+      place: r.place,
+      outcome: r.won ? 'win' : r.place === 1 && !r.forfeit ? 'tie' : 'loss',
+      forfeit: r.forfeit,
+      ranking: ranking.map((x, i) => ({ ...x, you: rows[i].id === r.id })),
+      mistakes: r.g.mistakes,
+      unlocked: checkAchievements(r.u, r.g, { duelWin: r.won, duelSize: r.won ? rows.length : 0 }),
     };
-    duel.payloads[uid] = payload;
-    sendTo(uid, 'duel-end', payload);
+    duel.payloads[r.id] = payload;
+    sendTo(r.id, 'duel-end', payload);
   }
 }
 
 setInterval(() => {
   const now = Date.now();
   for (const g of [...games.values()]) if (now - g.touchedAt > 30 * 60e3) dropGame(g);
-  for (const [id, inv] of invites) if (inv.expires < now) invites.delete(id);
   for (const [k, e] of attempts) if (e.reset < now) attempts.delete(k);
   q.purgeSessions.run(now);
 }, 60e3).unref();
@@ -1158,14 +1353,25 @@ function checkTeam(teamId) {
 }
 
 function adminState() {
-  const users = q.listUsers.all();
+  const users = q.listUsers.all().map(({ id, ...u }) => ({ ...u, teams: teamIdsOf({ id }) }));
   return {
     users,
-    teams: [...teams.values()].map(t => ({ ...t, members: users.filter(u => u.team_id === t.id).length })),
+    teams: [...teams.values()].map(t => ({ ...t, members: users.filter(u => u.teams.includes(t.id)).length })),
     settings,
     defaultPerms,
-    noTeam: users.filter(u => u.team_id == null && u.role !== 'root').length,
+    noTeam: users.filter(u => !u.teams.length && u.role !== 'root').length,
   };
+}
+
+function teamList(list) {
+  return [...new Set((Array.isArray(list) ? list : [list]).map(checkTeam).filter(id => id != null))];
+}
+
+/* Les groupes se gerent aussi sur son propre compte, jamais sur root */
+function groupable(actor, target) {
+  if (target.role === 'root') throw new HttpError(403, 'Le compte root n\'appartient à aucun groupe');
+  if (target.role === 'superadmin' && actor.role !== 'root' && target.id !== actor.id) throw new HttpError(403, 'Seul root peut gérer un super admin');
+  return target;
 }
 
 function configChanged() {
@@ -1224,6 +1430,7 @@ const routes = {
       achievements: { unlocked: ach, total: ACHIEVEMENTS.length },
       mastery: masteryOf(u.id).summary,
       scopes: scopesOf(u),
+      tracks: trackable(u).map(t => teamCard(t.id)),
     };
   },
 
@@ -1235,7 +1442,7 @@ const routes = {
     checkUsername(name);
     checkPasswordRules(String(password));
     validLook(avatar, color);
-    const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, 'user', null, Date.now());
+    const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, 'user', Date.now());
     openSession(req, res, Number(r.lastInsertRowid));
     broadcast('players');
     return { user: publicUser(q.userById.get(Number(r.lastInsertRowid))) };
@@ -1322,7 +1529,7 @@ const routes = {
       rows: rows.slice(0, 20).map(pubRow),
       me: idx >= 0 ? { rank: idx + 1, score: rows[idx].score } : null,
       scope, scopes, period,
-      team: teamCard(u.team_id),
+      teams: teamCards(u),
     };
   },
 
@@ -1335,81 +1542,107 @@ const routes = {
     const modes = {};
     for (const m of ['classic', 'sudden', 'chrono']) modes[m] = { record: first(m, 'all'), week: first(m, 'week') };
     modes.daily = { record: first('daily', 'day'), week: null };
-    return { modes, scope, team: teamCard(u.team_id), ...base };
+    return { modes, scope, teams: teamCards(u), ...base };
   },
 
   'GET /api/player': (req, res, url) => {
     const v = requireUser(req);
     const t = url.searchParams.get('username') ? userOr404(url.searchParams.get('username')) : v;
     if (!canSeeProfile(v, t)) throw new HttpError(403, 'Ce profil n\'est pas visible pour toi');
-    const d = q.duelStats.get(t.id, t.id, t.id);
+    const d = q.duelStats.get(t.id);
     return {
-      user: publicUser(t),
+      user: playerCard(t),
       self: t.id === v.id,
       stats: statsOf(t.id),
       achievements: q.achievementsOf.all(t.id),
       duels: { played: d.played || 0, wins: d.wins || 0 },
       dailyStreak: dailyStreak(t.id),
       mastery: masteryOf(t.id).summary,
-      canTrack: t.id === v.id || isSuper(v) || (permsOf(v).track_group && v.team_id != null && v.team_id === t.team_id),
+      canTrack: canTrack(v, t),
     };
   },
 
   'GET /api/progress': (req, res, url) => {
     const v = requireUser(req);
     const t = url.searchParams.get('username') ? userOr404(url.searchParams.get('username')) : v;
-    const allowed = t.id === v.id || isSuper(v) || (permsOf(v).track_group && v.team_id != null && v.team_id === t.team_id);
-    if (!allowed || t.role === 'root') throw new HttpError(403, 'Progression non visible');
+    if (!canTrack(v, t)) throw new HttpError(403, 'Progression non visible');
     return { user: card(t), self: t.id === v.id, ...masteryOf(t.id) };
   },
 
   'GET /api/group': (req, res, url) => {
     const v = requireUser(req);
-    let teamId = v.team_id;
-    if (url.searchParams.get('id') && isSuper(v)) teamId = Number(url.searchParams.get('id'));
-    else if (!permsOf(v).track_group) throw new HttpError(403, 'Suivi du groupe non autorisé');
-    const t = teamId != null ? teams.get(teamId) : null;
+    const list = trackable(v);
+    const asked = url.searchParams.get('id');
+    const teamId = asked ? Number(asked) : list[0]?.id;
+    if (!isSuper(v) && !list.some(t => t.id === teamId)) throw new HttpError(403, 'Suivi du groupe non autorisé');
+    const t = teams.get(teamId);
     if (!t) throw new HttpError(404, 'Aucun groupe à suivre');
-    return { team: teamCard(t.id), members: q.usersOfTeam.all(t.id).map(memberSummary) };
+    return { team: teamCard(t.id), groups: list.map(x => teamCard(x.id)), members: q.usersOfTeam.all(t.id).map(memberSummary) };
   },
 
   /* ---- Duels ---- */
 
   'GET /api/duel/players': (req) => {
     const u = requireUser(req);
-    if (!permsOf(u).duel) return { allowed: false, players: [] };
+    if (!permsOf(u).duel) return { allowed: false, players: [], max: ROOM_MAX - 1 };
     const players = [];
     for (const id of onlineIds()) {
       if (id === u.id) continue;
       const o = q.userById.get(id);
-      if (o && canDuel(u, o)) players.push({ ...card(o), team: teamCard(o.team_id), busy: !!activeGameOf(o.id) });
+      if (o && canDuel(u, o)) players.push({ ...card(o), teams: teamCards(o), busy: !!activeGameOf(o.id) });
     }
-    players.sort((a, b) => a.busy - b.busy || a.username.localeCompare(b.username));
-    return { allowed: true, players };
+    players.sort((a, b) => a.busy - b.busy || a.username.localeCompare(b.username, 'fr'));
+    return { allowed: true, players, max: ROOM_MAX - 1 };
   },
 
   'POST /api/duel/invite': async (req) => {
     const u = requirePerm(req, 'duel', 'Les duels ne te sont pas ouverts');
-    if (rateLimited(req, 'duel', 30, 10 * 60e3)) throw new HttpError(429, 'Trop de défis lancés, patiente un peu');
-    const { username } = await readJson(req);
-    const t = userOr404(username);
-    if (!canDuel(u, t)) throw new HttpError(403, `Tu ne peux pas défier ${t.username}`);
-    if (!onlineIds().has(t.id)) throw new HttpError(409, `${t.username} n'est plus en ligne`);
-    if (activeGameOf(t.id)) throw new HttpError(409, `${t.username} est en pleine partie`);
-    for (const [id, inv] of invites) if (inv.fromId === u.id) { invites.delete(id); sendTo(inv.toId, 'duel-cancel', { id }); }
-    const inv = { id: crypto.randomBytes(9).toString('base64url'), fromId: u.id, toId: t.id, expires: Date.now() + 30e3 };
-    invites.set(inv.id, inv);
-    sendTo(t.id, 'duel-invite', { id: inv.id, from: card(u), team: teamCard(u.team_id), expiresIn: 30e3 });
-    return { id: inv.id, expiresIn: 30e3, opponent: card(t) };
+    if (rateLimited(req, 'duel', 40, 10 * 60e3)) throw new HttpError(429, 'Trop de défis lancés, patiente un peu');
+    const body = await readJson(req);
+    const names = [...new Set((Array.isArray(body.usernames) ? body.usernames : [body.username]).map(n => String(n || '').toLowerCase()))].filter(Boolean);
+    if (!names.length) throw new HttpError(400, 'Choisis au moins un adversaire');
+    if (names.length > ROOM_MAX - 1) throw new HttpError(400, `${ROOM_MAX} joueurs au maximum dans une salle`);
+    const online = onlineIds();
+    const targets = names.map(n => {
+      const t = userOr404(n);
+      if (!canDuel(u, t)) throw new HttpError(403, `Tu ne peux pas défier ${t.username}`);
+      if (!online.has(t.id)) throw new HttpError(409, `${t.username} n'est plus en ligne`);
+      if (activeGameOf(t.id)) throw new HttpError(409, `${t.username} est en pleine partie`);
+      return t;
+    });
+    leaveRooms(u.id);
+    const room = {
+      id: crypto.randomBytes(9).toString('base64url'),
+      hostId: u.id,
+      slots: new Map(targets.map(t => [t.id, 'pending'])),
+      cards: new Map([u, ...targets].map(x => [x.id, card(x)])),
+      expires: Date.now() + INVITE_MS,
+    };
+    rooms.set(room.id, room);
+    room.timer = setTimeout(() => {
+      for (const [uid, state] of room.slots) {
+        if (state !== 'pending') continue;
+        room.slots.set(uid, 'out');
+        sendTo(uid, 'duel-cancel', { id: room.id, reason: 'expired' });
+      }
+      checkRoom(room);
+    }, INVITE_MS);
+    room.timer.unref();
+    const view = roomView(room);
+    for (const t of targets) sendTo(t.id, 'duel-invite', { ...view, from: card(u), teams: teamCards(u), expiresIn: INVITE_MS });
+    return view;
   },
 
+  /* L'hote annule la salle, un invite qui avait accepte la quitte */
   'POST /api/duel/cancel': async (req) => {
     const u = requireUser(req);
     const { id } = await readJson(req);
-    const inv = invites.get(String(id || ''));
-    if (inv && inv.fromId === u.id) {
-      invites.delete(inv.id);
-      sendTo(inv.toId, 'duel-cancel', { id: inv.id });
+    const room = rooms.get(String(id || ''));
+    if (!room) return { ok: true };
+    if (room.hostId === u.id) closeRoom(room, 'host');
+    else if (room.slots.get(u.id) === 'in') {
+      room.slots.set(u.id, 'out');
+      checkRoom(room);
     }
     return { ok: true };
   },
@@ -1417,18 +1650,27 @@ const routes = {
   'POST /api/duel/respond': async (req) => {
     const u = requireUser(req);
     const { id, accept } = await readJson(req);
-    const inv = invites.get(String(id || ''));
-    if (!inv || inv.toId !== u.id || inv.expires < Date.now()) throw new HttpError(404, 'Ce défi a expiré');
-    invites.delete(inv.id);
-    const from = q.userById.get(inv.fromId);
-    if (!from) throw new HttpError(404, 'Ce joueur n\'existe plus');
-    if (!accept) {
-      sendTo(from.id, 'duel-declined', { id: inv.id, by: u.username });
-      return { ok: true };
+    const room = rooms.get(String(id || ''));
+    if (!room || room.slots.get(u.id) !== 'pending') throw new HttpError(404, 'Ce défi a expiré');
+    if (accept) {
+      const host = q.userById.get(room.hostId);
+      if (!host || !canDuel(host, u)) throw new HttpError(403, 'Ce duel n\'est plus possible');
+      if (!onlineIds().has(host.id)) throw new HttpError(409, `${host.username} n'est plus en ligne`);
+      leaveRooms(u.id, room.id);
     }
-    if (!canDuel(from, u)) throw new HttpError(403, 'Ce duel n\'est plus possible');
-    if (!onlineIds().has(from.id)) throw new HttpError(409, `${from.username} n'est plus en ligne`);
-    startDuel(from, u);
+    room.slots.set(u.id, accept ? 'in' : 'out');
+    checkRoom(room);
+    return rooms.has(room.id) ? roomView(room) : { ok: true };
+  },
+
+  /* L'hote lance la partie sans attendre les retardataires */
+  'POST /api/duel/launch': async (req) => {
+    const u = requireUser(req);
+    const { id } = await readJson(req);
+    const room = rooms.get(String(id || ''));
+    if (!room || room.hostId !== u.id) throw new HttpError(404, 'Cette salle n\'existe plus');
+    if (![...room.slots.values()].includes('in')) throw new HttpError(400, 'Personne n\'a encore accepté');
+    launchRoom(room);
     return { ok: true };
   },
 
@@ -1441,15 +1683,17 @@ const routes = {
 
   'POST /api/admin/users': async (req) => {
     const actor = requireSuper(req);
-    const { username = '', password = '', role = 'user', teamId = null } = await readJson(req);
+    const { username = '', password = '', role = 'user', teamId = null, teamIds } = await readJson(req);
     const name = String(username).trim();
     checkUsername(name);
     checkPasswordRules(String(password));
     checkRole(actor, role);
-    const team = checkTeam(teamId);
+    const list = teamList(teamIds !== undefined ? teamIds : teamId);
     const avatar = AVATARS[crypto.randomInt(AVATARS.length)];
     const color = COLORS[crypto.randomInt(COLORS.length)];
-    q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, team, Date.now());
+    const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, Date.now());
+    for (const id of list) q.joinTeam.run(Number(r.lastInsertRowid), id);
+    loadMemberships();
     broadcast('players');
     return adminState();
   },
@@ -1457,18 +1701,28 @@ const routes = {
   'PATCH /api/admin/users': async (req) => {
     const actor = requireSuper(req);
     const body = await readJson(req);
-    const u = manageable(actor, userOr404(body.username));
+    const target = userOr404(body.username);
+    const groupsOnly = body.role === undefined && body.password === undefined;
+    const u = groupsOnly ? groupable(actor, target) : manageable(actor, target);
     if (body.role !== undefined) {
       checkRole(actor, body.role);
       q.updateRole.run(body.role, u.id);
     }
-    if (body.teamId !== undefined) q.updateTeam.run(checkTeam(body.teamId), u.id);
+    const teamsChanged = body.teams !== undefined || body.addTeam !== undefined || body.removeTeam !== undefined;
+    if (body.teams !== undefined) {
+      const list = teamList(body.teams);
+      q.leaveTeams.run(u.id);
+      for (const id of list) q.joinTeam.run(u.id, id);
+    }
+    if (body.addTeam != null) q.joinTeam.run(u.id, checkTeam(body.addTeam));
+    if (body.removeTeam !== undefined) q.leaveTeam.run(u.id, Number(body.removeTeam));
+    if (teamsChanged) loadMemberships();
     if (body.password !== undefined) {
       checkPasswordRules(String(body.password));
       q.updatePass.run(hashPassword(String(body.password)), u.id);
       q.deleteUserSessions.run(u.id);
     }
-    if (body.role !== undefined || body.teamId !== undefined) configChanged();
+    if (body.role !== undefined || teamsChanged) configChanged();
     return adminState();
   },
 
@@ -1477,7 +1731,9 @@ const routes = {
     const { username } = await readJson(req);
     const u = manageable(actor, userOr404(username));
     dropGamesOf(u.id);
+    leaveRooms(u.id);
     q.deleteUser.run(u.id);
+    loadMemberships();
     broadcast('scores', {});
     broadcast('players');
     return adminState();
@@ -1708,10 +1964,7 @@ const routes = {
 
     if (game.mode === 'duel') {
       const duel = duelsLive.get(game.duelId);
-      if (duel) {
-        const other = duel.players.find(id => id !== game.userId);
-        sendTo(other, 'duel-progress', { duelId: duel.id, answered: game.answered, score: game.score, correct: game.correct, last: ok, total: duel.total });
-      }
+      if (duel) duelProgress(duel, game, { last: ok });
     }
 
     const dead = game.maxLives > 0 && game.lives <= 0;

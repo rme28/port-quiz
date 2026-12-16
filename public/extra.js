@@ -1,11 +1,19 @@
 'use strict';
 
 /* =================================================================== */
-/* Duels en direct                                                      */
+/* Duels en direct, de 2 a 20 joueurs dans la meme salle               */
 /* =================================================================== */
 
+const CANCEL_TEXT = {
+  host: 'Le défi a été annulé',
+  expired: 'Le défi a expiré',
+  started: 'La partie a commencé sans toi',
+  empty: 'Plus assez de joueurs en ligne, la salle est fermée',
+};
+
 const Duel = {
-  outgoing: null,
+  room: null,
+  hosting: false,
   incoming: null,
   wait: null,
   pt: null,
@@ -14,7 +22,10 @@ const Duel = {
     if (S.guest || !S.user || S.user.root || !S.perms.duel) return;
     clearTimeout(this.pt);
     this.pt = setTimeout(async () => {
-      try { S.duelPlayers = (await api('GET', '/api/duel/players')).players; } catch { return; }
+      let r;
+      try { r = await api('GET', '/api/duel/players'); } catch { return; }
+      S.duelPlayers = r.players;
+      S.duelMax = r.max || 19;
       const free = S.duelPlayers.filter(p => !p.busy).length;
       const el = $('[data-online]');
       if (el) {
@@ -26,56 +37,139 @@ const Duel = {
     }, 250);
   },
 
-  async challenge(username) {
+  async challenge(usernames) {
+    const list = [].concat(usernames);
     try {
-      const r = await api('POST', '/api/duel/invite', { username });
-      this.outgoing = { id: r.id, opponent: r.opponent, expires: Date.now() + r.expiresIn };
-      this.waitingModal();
+      const view = await api('POST', '/api/duel/invite', { usernames: list });
+      this.hosting = true;
+      this.room = view;
+      this.roomModal();
     } catch (e) { toastError(e.message); }
   },
 
-  waitingModal() {
-    const o = this.outgoing;
-    const bg = modal(`
-      <div class="duel-call">
-        <div class="call-faces">
-          ${avatar(S.user, 72)}
-          <span class="call-vs">${glyph('swords')}</span>
-          <span class="call-ring">${avatar(o.opponent, 72)}</span>
-        </div>
-        <h2>Défi envoyé</h2>
-        <p>En attente de la réponse de <b>${esc(o.opponent.username)}</b></p>
-        <div class="call-timer"><i data-ctimer></i></div>
-        <button class="btn soft block" data-cancel>Annuler le défi</button>
-      </div>`, b => {
+  /* ---- Salle d'attente, cote hote ou cote invite qui a accepte */
+
+  roomModal() {
+    const r = this.room;
+    const solo = this.hosting && r.players.length === 1;
+    const html = solo
+      ? `<div class="duel-call">
+          <div class="call-faces">
+            ${avatar(S.user, 72)}
+            <span class="call-vs">${glyph('swords')}</span>
+            <span class="call-ring">${avatar(r.players[0], 72)}</span>
+          </div>
+          <h2>Défi envoyé</h2>
+          <p>En attente de la réponse de <b>${esc(r.players[0].username)}</b></p>
+          <div class="call-timer"><i data-ctimer></i></div>
+          <button class="btn soft block" data-cancel>Annuler le défi</button>
+        </div>`
+      : `<div class="duel-call room">
+          <div class="room-host">
+            <span class="call-ring">${avatar(r.host, 64)}</span>
+            <div>
+              <h2>${this.hosting ? 'Salle de duel' : `Salle de ${esc(r.host.username)}`}</h2>
+              <p data-room-sub></p>
+            </div>
+          </div>
+          <div class="room-grid" data-room-grid></div>
+          <div class="call-timer"><i data-ctimer></i></div>
+          <div class="modal-actions spread">
+            <button class="btn soft" data-cancel>${this.hosting ? 'Annuler' : 'Quitter la salle'}</button>
+            ${this.hosting ? `<button class="btn green" data-launch disabled>${glyph('swords')} <span>Lancer</span></button>` : ''}
+          </div>
+        </div>`;
+    const bg = modal(html, b => {
       $('[data-cancel]', b).addEventListener('click', () => closeModal());
-    }, { cls: 'narrow' });
-    const timer = $('[data-ctimer]', bg);
-    timer.style.animationDuration = `${o.expires - Date.now()}ms`;
+      $('[data-launch]', b)?.addEventListener('click', async e => {
+        e.currentTarget.disabled = true;
+        try { await api('POST', '/api/duel/launch', { id: r.id }); }
+        catch (err) { toastError(err.message); this.paintRoom(); }
+      });
+    }, { cls: solo ? 'narrow' : 'room-modal' });
+    $('[data-ctimer]', bg).style.animationDuration = `${r.expiresIn}ms`;
     bg.onClosed = () => {
-      if (this.outgoing && this.outgoing.id === o.id) {
-        api('POST', '/api/duel/cancel', { id: o.id }).catch(() => {});
-        this.outgoing = null;
+      if (this.room && this.room.id === r.id) {
+        api('POST', '/api/duel/cancel', { id: r.id }).catch(() => {});
+        this.room = null;
       }
     };
-    o.timeout = setTimeout(() => {
-      if (this.outgoing?.id !== o.id) return;
-      this.outgoing = null;
-      bg.onClosed = null;
-      closeModal();
-      toast(`${o.opponent.username} n'a pas répondu`, { icon: glyph('swords') });
-    }, o.expires - Date.now());
+    this.paintRoom();
   },
+
+  paintRoom() {
+    const r = this.room;
+    const grid = $('[data-room-grid]');
+    if (!r || !grid) return;
+    const count = s => r.players.filter(p => p.state === s).length;
+    const label = { pending: 'Attend', in: 'Prêt', out: 'Absent' };
+    const known = new Map($$('[data-rp]', grid).map(el => [el.dataset.rp, el]));
+    r.players.forEach((p, i) => {
+      let el = known.get(p.username);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.rp = p.username;
+        el.style.animationDelay = `${i * 35}ms`;
+        el.innerHTML = `${avatar(p, 48)}<b>${esc(p.username)}</b><small></small><i class="rp-tick">${ICONS.tick}</i>`;
+        grid.append(el);
+      }
+      if (el.dataset.state && el.dataset.state !== p.state) {
+        el.classList.remove('flip');
+        void el.offsetWidth;
+        el.classList.add('flip');
+      }
+      el.dataset.state = p.state;
+      el.className = `rp ${p.state}${el.classList.contains('flip') ? ' flip' : ''}`;
+      $('small', el).textContent = label[p.state];
+    });
+    const ready = count('in');
+    const sub = $('[data-room-sub]');
+    if (sub) {
+      sub.textContent = count('pending')
+        ? `${ready} sur ${r.players.length} ${ready > 1 ? 'ont' : 'a'} accepté, la partie démarre dès que tout le monde a répondu`
+        : 'Tout le monde a répondu, lancement';
+    }
+    const go = $('[data-launch]');
+    if (go) {
+      go.disabled = !ready;
+      $('span', go).textContent = ready ? `Lancer à ${ready + 1}` : 'Lancer';
+    }
+  },
+
+  onRoom(view) {
+    if (!this.room || this.room.id !== view.id) return;
+    this.room = view;
+    this.paintRoom();
+  },
+
+  onClosed(d) {
+    if (!this.room || this.room.id !== d.id) return;
+    const solo = this.room.players.length === 1;
+    const name = this.room.players[0]?.username;
+    this.room = null;
+    const bg = $('.modal-bg');
+    if (bg) { bg.onClosed = null; closeModal(); }
+    const text = d.reason === 'declined'
+      ? (solo ? `${name} n'a pas accepté le duel` : 'Personne n\'a accepté le défi')
+      : CANCEL_TEXT[d.reason] || 'La salle est fermée';
+    toast(text, { icon: glyph('swords') });
+  },
+
+  /* ---- Invitation recue */
 
   onInvite(d) {
     if (S.game || S.view === 'duel-intro') return;
+    if (this.room) return;
     this.incoming = d;
     Sound.ring();
+    const others = d.players.filter(p => p.username !== S.user.username);
+    const many = others.length > 0;
     const bg = modal(`
       <div class="duel-call incoming">
         <div class="call-faces single"><span class="call-ring big">${avatar(d.from, 96)}</span></div>
-        <h2>${esc(d.from.username)} te défie !</h2>
-        <p>${d.team ? `Groupe ${esc(d.team.name)}. ` : ''}Mêmes questions au même moment, le meilleur score l'emporte.</p>
+        <h2>${esc(d.from.username)} ${many ? 'lance un duel' : 'te défie !'}</h2>
+        ${many ? `<div class="invite-stack">${avatarStack(others, 7)}<span>${plural(d.players.length + 1, 'joueur')} dans la salle</span></div>` : ''}
+        <p>${d.teams?.length ? `${esc(d.teams.map(t => t.name).join(', '))}. ` : ''}Mêmes questions au même moment, le meilleur score l'emporte.</p>
         <div class="call-timer"><i data-ctimer></i></div>
         <div class="modal-actions spread">
           <button class="btn soft" data-no>Refuser</button>
@@ -88,8 +182,14 @@ const Duel = {
         this.incoming = null;
         bg.onClosed = null;
         $('[data-yes]', b).disabled = true;
-        try { await api('POST', '/api/duel/respond', { id: inv.id, accept: true }); }
-        catch (e) { closeModal(); toastError(e.message); }
+        try {
+          const r = await api('POST', '/api/duel/respond', { id: inv.id, accept: true });
+          if (r.id && S.view !== 'duel-intro' && !S.game) {
+            this.hosting = false;
+            this.room = r;
+            this.roomModal();
+          }
+        } catch (e) { closeModal(); toastError(e.message); }
       });
     }, { cls: 'narrow' });
     $('[data-ctimer]', bg).style.animationDuration = `${d.expiresIn}ms`;
@@ -104,43 +204,57 @@ const Duel = {
   },
 
   onCancel(d) {
-    if (this.incoming?.id !== d.id) return;
+    const wasIncoming = this.incoming?.id === d.id;
+    const wasRoom = this.room?.id === d.id;
+    if (!wasIncoming && !wasRoom) return;
     this.incoming = null;
+    if (wasRoom) this.room = null;
     const bg = $('.modal-bg');
     if (bg) { bg.onClosed = null; closeModal(); }
-    toast('Le défi a été annulé', { icon: glyph('swords') });
+    if (d.reason !== 'expired' || wasRoom) toast(CANCEL_TEXT[d.reason] || CANCEL_TEXT.host, { icon: glyph('swords') });
   },
 
-  onDeclined(d) {
-    if (this.outgoing?.id !== d.id) return;
-    clearTimeout(this.outgoing.timeout);
-    this.outgoing = null;
-    const bg = $('.modal-bg');
-    if (bg) { bg.onClosed = null; closeModal(); }
-    toast(`${d.by} a refusé le duel`, { icon: glyph('swords') });
-  },
+  /* ---- Partie */
 
   onStart(d) {
-    if (this.outgoing) clearTimeout(this.outgoing.timeout);
-    this.outgoing = null;
+    this.room = null;
     this.incoming = null;
     const bg = $('.modal-bg');
     if (bg) { bg.onClosed = null; closeModal(); }
     clearTimers();
     setupGame({ id: d.gameId, mode: 'duel', level: 0, q: d.question, state: d.state });
     const G = S.game;
-    G.duel = { id: d.duelId, opponent: d.opponent, total: d.total, them: { answered: 0, score: 0, correct: 0 } };
+    const others = d.players.filter(p => p.username !== S.user.username);
+    G.duel = {
+      id: d.duelId,
+      players: d.players,
+      others,
+      opponent: others[0],
+      multi: others.length > 1,
+      total: d.total,
+      live: {},
+    };
     this.intro(G, d.startsIn);
   },
 
   intro(G, startsIn) {
     const end = performance.now() + startsIn;
+    const o = G.duel.others;
+    const size = o.length <= 4 ? 84 : o.length <= 9 ? 64 : 48;
+    const right = G.duel.multi
+      ? `<div class="vs-side right vs-crowd">
+          <div class="vs-grid" style="--n:${Math.min(o.length, o.length <= 4 ? 2 : o.length <= 9 ? 3 : 5)}">
+            ${o.map((p, i) => `<span class="vs-mini" style="animation-delay:${600 + i * 70}ms">${avatar(p, size)}<small>${esc(p.username)}</small></span>`).join('')}
+          </div>
+          <b>${plural(o.length, 'adversaire')}</b>
+        </div>`
+      : `<div class="vs-side right">${avatar(G.duel.opponent, 128)}<b>${esc(G.duel.opponent.username)}</b></div>`;
     mount('duel-intro', `
-      <div class="vs-screen">
+      <div class="vs-screen${G.duel.multi ? ' multi' : ''}">
         <div class="vs-side left">${avatar(S.user, 128)}<b>${esc(S.user.username)}</b></div>
         <div class="vs-mid"><span class="vs-text">VS</span><div class="vs-count" data-count></div></div>
-        <div class="vs-side right">${avatar(G.duel.opponent, 128)}<b>${esc(G.duel.opponent.username)}</b></div>
-        <p class="vs-rules">${G.duel.total} questions, les mêmes pour vous deux. Vitesse et séries comptent.</p>
+        ${right}
+        <p class="vs-rules">${G.duel.total} questions, les mêmes pour ${G.duel.multi ? `les ${G.duel.players.length} joueurs` : 'vous deux'}. Vitesse et séries comptent.</p>
       </div>`, () => {
       let last = null;
       const tick = () => {
@@ -167,6 +281,13 @@ const Duel = {
   },
 
   strip(G) {
+    if (G.duel.multi) {
+      return `
+        <div class="duel-rank" data-drank>
+          <span class="dr-place"><b data-dr-place>1er</b><small>sur ${G.duel.players.length}</small></span>
+          <div class="dr-lead" data-dr-lead></div>
+        </div>`;
+    }
     const o = G.duel.opponent;
     return `
       <div class="duel-strip">
@@ -197,12 +318,81 @@ const Duel = {
     const them = $('[data-ds-them]');
     if (!me || !them) return;
     const a = G.state.score;
-    const b = G.duel.them.score;
+    const b = G.duel.live[G.duel.opponent.username]?.score || 0;
     me.classList.toggle('lead', a > b);
     them.classList.toggle('lead', b > a);
   },
 
+  /* Classement en direct, du meilleur score au moins bon, abandons en dernier */
+  standings(G, mine) {
+    return G.duel.players.map(p => {
+      const me = p.username === S.user.username;
+      const l = me ? mine : G.duel.live[p.username] || {};
+      return { ...p, me, answered: l.answered || 0, score: l.score || 0, correct: l.correct || 0, forfeit: !!l.forfeit };
+    }).sort((a, b) => a.forfeit - b.forfeit || b.score - a.score || b.answered - a.answered || a.username.localeCompare(b.username));
+  },
+
+  /* Panneau de course : les quatre premiers, plus soi-meme si on est plus loin */
+  paintRace(G, flash) {
+    const rows = this.standings(G, G.state);
+    const myIdx = rows.findIndex(r => r.me);
+    const place = $('[data-dr-place]');
+    if (place) {
+      const txt = ordinal(myIdx + 1);
+      if (place.textContent !== txt) {
+        place.textContent = txt;
+        place.classList.remove('bump');
+        void place.offsetWidth;
+        place.classList.add('bump');
+      }
+      $('[data-drank]').classList.toggle('lead', myIdx === 0 && rows[0].score > 0);
+      $('[data-dr-lead]').innerHTML = rows[0].score > 0 && myIdx !== 0
+        ? `${avatar(rows[0], 26)}<span><small>En tête</small><b>${esc(rows[0].username)}</b></span>`
+        : `<span><small>${myIdx === 0 && rows[0].score > 0 ? 'Tu mènes la course' : 'Départ'}</small><b>${plural(G.duel.players.length, 'joueur')}</b></span>`;
+    }
+    let box = $('[data-race]');
+    if (!box) {
+      const top = $('.game-top');
+      if (!top) return;
+      top.insertAdjacentHTML('afterend', '<ol class="race" data-race></ol>');
+      box = $('[data-race]');
+    }
+    const shown = rows.slice(0, 4);
+    if (myIdx >= 4) shown.push(rows[myIdx]);
+    const before = new Map($$('[data-lane]', box).filter(el => el.offsetParent).map(el => [el.dataset.lane, el.getBoundingClientRect().top]));
+    const keep = new Set(shown.map(r => r.username));
+    $$('[data-lane]', box).forEach(el => { if (!keep.has(el.dataset.lane)) el.remove(); });
+    shown.forEach((r, i) => {
+      let el = $(`[data-lane="${CSS.escape(r.username)}"]`, box);
+      if (!el) {
+        el = document.createElement('li');
+        el.dataset.lane = r.username;
+        el.innerHTML = `<span class="lane-n"></span>${avatar(r, 26)}<span class="lane-name">${r.me ? 'Toi' : esc(r.username)}</span><span class="lane-track"><i></i></span><b class="lane-score" data-v="0">0</b>`;
+      }
+      el.className = `lane${r.me ? ' me' : ''}${r.forfeit ? ' out' : ''}${i === 4 ? ' far' : ''}${i === 0 && r.score > 0 ? ' first' : ''}`;
+      $('.lane-n', el).textContent = rows.indexOf(r) + 1;
+      $('.lane-track i', el).style.width = `${(r.answered / G.duel.total) * 100}%`;
+      const sc = $('.lane-score', el);
+      if (Number(sc.dataset.v) !== r.score) { countUp(sc, Number(sc.dataset.v || 0), r.score, 450); sc.dataset.v = r.score; }
+      box.append(el);
+      if (flash && flash.username === r.username) {
+        void el.offsetWidth;
+        el.classList.add(flash.ok ? 'hit' : 'miss');
+      }
+    });
+    if (reducedMotion) return;
+    $$('[data-lane]', box).forEach(el => {
+      if (!el.offsetParent) return;
+      const was = before.get(el.dataset.lane);
+      el.getAnimations().forEach(a => a.cancel());
+      if (was == null) { el.animate([{ opacity: 0, transform: 'translateX(-12px)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: 'ease-out' }); return; }
+      const dy = was - el.getBoundingClientRect().top;
+      if (dy) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.9,.25,1.15)' });
+    });
+  },
+
   paintMe(G) {
+    if (G.duel.multi) return this.paintRace(G);
     this.paintSide($('[data-ds-me]'), G.state.answered, G.duel.total, G.state.score);
     this.lead(G);
   },
@@ -210,26 +400,26 @@ const Duel = {
   onProgress(d) {
     const G = S.game;
     if (G && G.duel && G.duel.id === d.duelId) {
-      G.duel.them = d;
-      const el = $('[data-ds-them]');
-      this.paintSide(el, d.answered, d.total, d.score);
-      if (el) {
-        el.classList.remove('hit', 'miss');
-        void el.offsetWidth;
-        el.classList.add(d.last ? 'hit' : 'miss');
+      G.duel.live[d.username] = { ...(G.duel.live[d.username] || {}), ...d };
+      if (d.forfeit && G.duel.multi) toast(`${d.username} abandonne`, { icon: glyph('flag') });
+      if (G.duel.multi) {
+        if (S.view === 'game') this.paintRace(G, d.forfeit ? null : { username: d.username, ok: d.last });
+      } else {
+        const el = $('[data-ds-them]');
+        this.paintSide(el, d.answered, d.total, d.score);
+        if (el) {
+          el.classList.remove('hit', 'miss');
+          void el.offsetWidth;
+          el.classList.add(d.last ? 'hit' : 'miss');
+        }
+        this.lead(G);
       }
-      this.lead(G);
-      Sound.rival();
+      if (!d.forfeit) Sound.rival();
       return;
     }
     if (this.wait && this.wait.id === d.duelId && S.view === 'duel-wait') {
-      this.wait.them = d;
-      const el = $('[data-wait-them]');
-      if (el) {
-        $('.ds-bar i', el).style.width = `${(d.answered / d.total) * 100}%`;
-        $('[data-wait-score]', el).textContent = fmt(d.score);
-        $('[data-wait-n]', el).textContent = `${d.answered} sur ${d.total}`;
-      }
+      this.wait.live[d.username] = { ...(this.wait.live[d.username] || {}), ...d };
+      this.paintWait();
     }
   },
 
@@ -238,31 +428,69 @@ const Duel = {
     S.game = null;
     if (end) return this.showEnd(end);
     this.wait = { ...G.duel, me: res };
-    const t = G.duel.them;
+    const multi = G.duel.multi;
     mount('duel-wait', `
       ${topbar()}
       <section class="results duel-waiting">
         <div class="badge-big blue spin-slow">${glyph('stopwatch')}</div>
-        <h1>Tu as terminé !</h1>
-        <p class="final-sub">${esc(G.duel.opponent.username)} répond encore. Le résultat s'affichera dès sa dernière réponse.</p>
-        <div class="wait-cards">
-          <div class="wait-card">${avatar(S.user, 56)}<b>${fmt(res.score)}</b><span>${res.correct} sur ${res.answered}</span></div>
-          <div class="wait-card live" data-wait-them>${avatar(G.duel.opponent, 56)}<b data-wait-score>${fmt(t.score)}</b><span data-wait-n>${t.answered} sur ${G.duel.total}</span><div class="ds-bar"><i style="width:${(t.answered / G.duel.total) * 100}%"></i></div></div>
-        </div>
-      </section>`, root => bindTopbar(root));
+        <h1>Tu as terminé !</h1>
+        <p class="final-sub" data-wait-sub></p>
+        ${multi
+          ? `<ol class="race wait-race" data-wait-list></ol>`
+          : `<div class="wait-cards">
+              <div class="wait-card">${avatar(S.user, 56)}<b>${fmt(res.score)}</b><span>${res.correct} sur ${res.answered}</span></div>
+              <div class="wait-card live" data-wait-them>${avatar(G.duel.opponent, 56)}<b data-wait-score>0</b><span data-wait-n></span><div class="ds-bar"><i></i></div></div>
+            </div>`}
+      </section>`, root => { bindTopbar(root); this.paintWait(); });
+  },
+
+  paintWait() {
+    const w = this.wait;
+    if (!w) return;
+    const total = w.total;
+    const mine = { answered: w.me.answered, score: w.me.score, correct: w.me.correct };
+    const rows = this.standings({ duel: w }, mine);
+    const playing = rows.filter(r => !r.me && !r.forfeit && r.answered < total);
+    const sub = $('[data-wait-sub]');
+    if (sub) {
+      sub.textContent = !w.multi
+        ? `${w.opponent.username} répond encore. Le résultat s'affichera dès sa dernière réponse.`
+        : playing.length
+          ? `Encore ${plural(playing.length, 'joueur')} en course. Le classement final s'affichera dès la dernière réponse.`
+          : 'Calcul du classement final';
+    }
+    if (!w.multi) {
+      const el = $('[data-wait-them]');
+      const t = w.live[w.opponent.username] || { answered: 0, score: 0 };
+      if (!el) return;
+      $('.ds-bar i', el).style.width = `${(t.answered / total) * 100}%`;
+      $('[data-wait-score]', el).textContent = fmt(t.score);
+      $('[data-wait-n]', el).textContent = `${t.answered} sur ${total}`;
+      return;
+    }
+    const box = $('[data-wait-list]');
+    if (!box) return;
+    box.innerHTML = rows.map((r, i) => `
+      <li class="lane${r.me ? ' me' : ''}${r.forfeit ? ' out' : ''}${i === 0 && r.score > 0 ? ' first' : ''}">
+        <span class="lane-n">${i + 1}</span>${avatar(r, 26)}
+        <span class="lane-name">${r.me ? 'Toi' : esc(r.username)}</span>
+        <span class="lane-track"><i style="width:${(r.answered / total) * 100}%"></i></span>
+        <span class="lane-state">${r.forfeit ? 'Abandon' : r.answered >= total ? 'Terminé' : `${r.answered} sur ${total}`}</span>
+        <b class="lane-score">${fmt(r.score)}</b>
+      </li>`).join('');
   },
 
   onEnd(p) {
     S.duelEnds[p.duelId] = p;
     const G = S.game;
     if (G && G.duel && G.duel.id === p.duelId) {
-      if (G.busy && p.forfeit !== 'them') return;
+      if (G.busy && !p.forfeit && p.ranking.some(r => !r.you && !r.forfeit)) return;
       clearTimers();
       S.game = null;
       return this.showEnd(p);
     }
     if (S.view === 'duel-wait' || S.view === 'duel-intro' || !S.game) return this.showEnd(p);
-    toast(p.winner === 'you' ? 'Duel gagné' : p.winner === 'them' ? 'Duel perdu' : 'Duel à égalité', { icon: glyph('swords') });
+    toast(p.outcome === 'win' ? 'Duel gagné' : p.outcome === 'tie' ? 'Duel à égalité' : 'Duel perdu', { icon: glyph('swords') });
   },
 
   showEnd(p) {
@@ -270,51 +498,95 @@ const Duel = {
     this.shown = p.duelId;
     this.wait = null;
     S.game = null;
-    const win = p.winner === 'you';
-    const tie = p.winner === 'tie';
-    const title = win ? 'Victoire !' : tie ? 'Égalité parfaite' : 'Défaite';
-    let sub = `${p.total} questions, ${p.you.correct} bonnes réponses pour toi, ${p.them.correct} pour ${p.them.username}.`;
-    if (p.forfeit === 'them') sub = `${p.them.username} a abandonné, la victoire est pour toi.`;
-    if (p.forfeit === 'you') sub = 'Tu as abandonné ce duel.';
+    const win = p.outcome === 'win';
+    const tie = p.outcome === 'tie';
+    const you = p.ranking.find(r => r.you);
+    const others = p.ranking.filter(r => !r.you);
+    const multi = p.size > 2;
+    let title;
+    let sub;
+    if (!multi) {
+      const them = others[0];
+      title = win ? 'Victoire !' : tie ? 'Égalité parfaite' : 'Défaite';
+      sub = `${p.total} questions, ${you.correct} bonnes réponses pour toi, ${them.correct} pour ${them.username}.`;
+      if (them.forfeit) sub = `${them.username} a abandonné, la victoire est pour toi.`;
+      if (p.forfeit) sub = 'Tu as abandonné ce duel.';
+    } else {
+      title = p.forfeit ? 'Abandon' : win ? 'Victoire !' : tie ? 'Égalité en tête' : `${ordinal(p.place)} sur ${p.size}`;
+      sub = p.forfeit
+        ? 'Tu as quitté la salle avant la fin, tu es classé après les joueurs restés en course.'
+        : `${p.total} questions, ${you.correct} bonnes réponses. ${win ? `Tu devances ${plural(p.size - 1, 'adversaire')}.` : tie ? 'Plusieurs joueurs partagent la première place.' : `${p.ranking[0].username} remporte la salle.`}`;
+    }
     const side = (s, isWinner, cls) => `
       <div class="dp ${cls}${isWinner ? ' winner' : ''}">
         <div class="dp-crown">${isWinner ? glyph('crown') : ''}</div>
         ${avatar(s, 96)}
         <b class="dp-name">${esc(s.username)}</b>
         <span class="dp-score" data-to="${s.score}">0</span>
-        <small>${s.correct} sur ${p.total}, série de ${s.bestCombo}</small>
+        <small>${s.forfeit ? 'Abandon' : `${s.correct} sur ${p.total}, série de ${s.bestCombo}`}</small>
       </div>`;
+    const step = (s, rank) => s ? `
+      <div class="pod p${rank}${s.you ? ' is-you' : ''}">
+        <div class="pod-face">
+          ${s.place === 1 && s.won ? `<span class="dp-crown">${glyph('crown')}</span>` : ''}
+          ${avatar(s, rank === 1 ? 84 : 66)}
+          <b>${esc(s.username)}</b>
+          <span class="pod-score" data-to="${s.score}">0</span>
+        </div>
+        <div class="pod-step"><span>${s.place}</span></div>
+      </div>` : '<div class="pod empty"></div>';
+    const podium = multi
+      ? `<div class="podium3">${step(p.ranking[1], 2)}${step(p.ranking[0], 1)}${step(p.ranking[2], 3)}</div>
+         <ol class="final-rank">${p.ranking.map((r, i) => `
+           <li class="${r.you ? 'me' : ''}${r.forfeit ? ' out' : ''}" style="animation-delay:${1100 + i * 50}ms">
+             <span class="fr-place">${r.forfeit ? '' : r.place}</span>${avatar(r, 32)}
+             <span class="fr-name">${esc(r.username)}${r.you ? ' <em>toi</em>' : ''}<small>${r.forfeit ? 'Abandon' : `${r.correct} sur ${p.total}, série de ${r.bestCombo}`}</small></span>
+             <b>${fmt(r.score)}</b>
+           </li>`).join('')}</ol>`
+      : `<div class="duel-podium">
+          ${side(you, win, 'left')}
+          <div class="dp-vs">VS</div>
+          ${side(others[0], others[0].won, 'right')}
+        </div>`;
     Sound.end(win);
     if (p.unlocked?.length) Sound.unlock();
     mount('duel-end', `
       ${topbar()}
-      <section class="results duel-end ${win ? 'is-win' : tie ? 'is-tie' : 'is-loss'}">
+      <section class="results duel-end ${win ? 'is-win' : tie ? 'is-tie' : 'is-loss'}${multi ? ' is-multi' : ''}">
         <h1 class="duel-title">${title}</h1>
         <p class="final-sub">${esc(sub)}</p>
-        <div class="duel-podium">
-          ${side(p.you, win, 'left')}
-          <div class="dp-vs">VS</div>
-          ${side(p.them, p.winner === 'them', 'right')}
-        </div>
+        ${podium}
         ${unlockBlock(p.unlocked)}
         ${mistakesBlock(p.mistakes)}
         <div class="result-actions">
           <button class="btn soft" data-menu>Accueil</button>
           <button class="btn soft" data-others>Autres adversaires</button>
-          <button class="btn" data-rematch>${glyph('swords')} Revanche</button>
+          <button class="btn" data-rematch>${glyph('swords')} Revanche${multi ? ' générale' : ''}</button>
         </div>
       </section>`, root => {
       bindTopbar(root);
-      $$('[data-to]', root).forEach(el => setTimeout(() => countUp(el, 0, Number(el.dataset.to), 1100), 500));
+      $$('[data-to]', root).forEach(el => setTimeout(() => countUp(el, 0, Number(el.dataset.to), 1100), multi ? 800 : 500));
       if (win) setTimeout(confetti, 900);
       $('[data-menu]', root).addEventListener('click', showLobby);
       $('[data-others]', root).addEventListener('click', () => showDuelLobby());
-      $('[data-rematch]', root).addEventListener('click', () => this.challenge(p.them.username));
+      $('[data-rematch]', root).addEventListener('click', () => this.challenge(others.map(o => o.username)));
       keyHandler = e => { if (e.key === 'Escape') showLobby(); };
       refreshMe().catch(() => {});
     });
   },
 };
+
+function avatarStack(list, max) {
+  const shown = list.slice(0, max);
+  const rest = list.length - shown.length;
+  return `<span class="av-stack">${shown.map((p, i) => `<span style="z-index:${max - i}">${avatar(p, 34)}</span>`).join('')}${rest > 0 ? `<span class="av-more">+${rest}</span>` : ''}</span>`;
+}
+
+/* =================================================================== */
+/* Choix des adversaires                                                */
+/* =================================================================== */
+
+const duelUi = { sel: new Set() };
 
 async function showDuelLobby() {
   if (S.guest || !S.perms.duel) return showLobby();
@@ -322,20 +594,25 @@ async function showDuelLobby() {
   mount('duel', `
   ${topbar()}
   <main class="wrap">
-    ${pageHead('Duel en direct', 'Défie un joueur connecté : mêmes questions au même moment, le meilleur score l\'emporte.')}
+    ${pageHead('Duel en direct', 'Défie un ou plusieurs joueurs connectés : mêmes questions au même moment, le meilleur score l\'emporte.')}
     <div class="duel-layout">
       <section class="card duel-hero">
         <div class="duel-emblem">${glyph('swords')}</div>
         <ul class="duel-rules">
-          <li>${glyph('list')}<span><b>${S.config.duelQuestions || 10} questions</b> identiques pour les deux joueurs</span></li>
+          <li>${glyph('users')}<span><b>Jusqu'à 20 joueurs</b> dans la même salle</span></li>
+          <li>${glyph('list')}<span><b>${S.config.duelQuestions || 10} questions</b> identiques pour tous</span></li>
           <li>${glyph('flame')}<span><b>Vitesse et séries</b> font grimper le score</span></li>
-          <li>${glyph('users')}<span><b>Progression en direct</b> de ton adversaire</span></li>
-          <li>${glyph('flag')}<span><b>Abandon</b> égale défaite</span></li>
+          <li>${glyph('chart')}<span><b>Classement en direct</b> pendant la partie</span></li>
+          <li>${glyph('flag')}<span><b>Abandon</b> égale dernière place</span></li>
         </ul>
       </section>
-      <section class="card section">
-        <div class="section-head"><h2>Joueurs connectés</h2><span class="live-pill"><span class="live-dot on"></span>En direct</span></div>
+      <section class="card section duel-pick">
+        <div class="section-head">
+          <h2>Joueurs connectés</h2>
+          <span class="live-pill"><span class="live-dot on"></span>En direct</span>
+        </div>
         <div class="duel-players" data-dplayers><div class="empty">Recherche des joueurs connectés</div></div>
+        <div class="pick-bar" data-pickbar></div>
       </section>
     </div>
   </main>`, root => {
@@ -350,14 +627,60 @@ function drawDuelPlayers() {
   const box = $('[data-dplayers]');
   if (!box) return;
   const list = S.duelPlayers || [];
-  box.innerHTML = list.length ? list.map((p, i) => `
-    <div class="dplayer${p.busy ? ' busy' : ''}" style="animation-delay:${i * 40}ms">
+  const max = S.duelMax || 19;
+  const free = new Set(list.filter(p => !p.busy).map(p => p.username));
+  for (const n of [...duelUi.sel]) if (!free.has(n)) duelUi.sel.delete(n);
+  const known = box.dataset.drawn === '1';
+  box.dataset.drawn = '1';
+  box.innerHTML = list.length ? list.map((p, i) => {
+    const on = duelUi.sel.has(p.username);
+    return `
+    <button type="button" class="dplayer pick${p.busy ? ' busy' : ''}${on ? ' on' : ''}" data-pick="${esc(p.username)}" ${p.busy ? 'disabled' : ''} aria-pressed="${on}" style="${known ? 'animation:none' : `animation-delay:${i * 40}ms`}">
       ${avatar(p, 44)}
-      <div class="who"><b>${esc(p.username)}</b><small>${p.busy ? 'En pleine partie' : 'Disponible'}${p.team ? `, ${esc(p.team.name)}` : ''}</small></div>
-      <button class="btn small ${p.busy ? 'soft' : ''}" data-challenge="${esc(p.username)}" ${p.busy ? 'disabled' : ''}>${glyph('swords')} Défier</button>
-    </div>`).join('')
+      <span class="who"><b>${esc(p.username)}</b><small>${p.busy ? 'En pleine partie' : 'Disponible'}${p.teams?.length ? `, ${esc(p.teams.map(t => t.name).join(', '))}` : ''}</small></span>
+      <span class="pick-box">${ICONS.tick}</span>
+    </button>`;
+  }).join('')
     : `<div class="empty">${glyph('users')}<div>Aucun adversaire connecté pour l'instant.<br>La liste se met à jour toute seule.</div></div>`;
-  $$('[data-challenge]', box).forEach(b => b.addEventListener('click', () => Duel.challenge(b.dataset.challenge)));
+  $$('[data-pick]', box).forEach(b => b.addEventListener('click', () => {
+    const n = b.dataset.pick;
+    if (duelUi.sel.has(n)) duelUi.sel.delete(n);
+    else if (duelUi.sel.size >= max) return toast(`${max} adversaires au maximum, soit 20 joueurs avec toi`, { icon: glyph('users') });
+    else duelUi.sel.add(n);
+    b.classList.toggle('on', duelUi.sel.has(n));
+    b.setAttribute('aria-pressed', duelUi.sel.has(n));
+    drawPickBar();
+  }));
+  drawPickBar();
+}
+
+function drawPickBar() {
+  const bar = $('[data-pickbar]');
+  if (!bar) return;
+  const list = S.duelPlayers || [];
+  const free = list.filter(p => !p.busy);
+  const max = S.duelMax || 19;
+  const picked = list.filter(p => duelUi.sel.has(p.username));
+  bar.hidden = !free.length;
+  const n = picked.length;
+  bar.innerHTML = `
+    <div class="pick-info">
+      ${n ? avatarStack(picked, 6) : ''}
+      <span>${n ? `<b>${plural(n, 'adversaire')}</b>, ${plural(n + 1, 'joueur')} dans la salle` : `Sélectionne jusqu'à ${max} adversaires`}</span>
+    </div>
+    <div class="pick-actions">
+      ${free.length > 1 ? `<button class="btn soft small" data-pickall>${n === Math.min(free.length, max) ? 'Tout retirer' : 'Tout sélectionner'}</button>` : ''}
+      <button class="btn" data-go ${n ? '' : 'disabled'}>${glyph('swords')} ${n > 1 ? 'Lancer le défi' : 'Défier'}</button>
+    </div>`;
+  $('[data-pickall]', bar)?.addEventListener('click', () => {
+    if (duelUi.sel.size === Math.min(free.length, max)) duelUi.sel.clear();
+    else free.slice(0, max).forEach(p => duelUi.sel.add(p.username));
+    drawDuelPlayers();
+  });
+  $('[data-go]', bar).addEventListener('click', () => {
+    const names = [...duelUi.sel];
+    if (names.length) Duel.challenge(names);
+  });
 }
 
 /* =================================================================== */
@@ -517,8 +840,8 @@ async function openPlayer(username) {
         <div>
           <h2>${esc(u.username)}</h2>
           <div class="player-tags">
-            ${u.team ? `<span class="team-chip" style="--c:${esc(u.team.color)}"><i></i>${esc(u.team.name)}</span>` : ''}
-            ${u.super ? '<span class="role root">Super admin</span>' : u.role === 'admin' ? '<span class="role admin">Administrateur</span>' : ''}
+            ${teamChips(u.teams)}
+            ${u.role === 'superadmin' ? '<span class="role root">Super admin</span>' : u.role === 'admin' ? '<span class="role admin">Administrateur</span>' : ''}
           </div>
         </div>
       </div>
@@ -538,7 +861,7 @@ async function openPlayer(username) {
       ${online && !d.self ? `<button class="btn" data-pduel>${glyph('swords')} Défier</button>` : ''}
     </div>`, bg => {
     $('[data-ptrack]', bg)?.addEventListener('click', () => { closeModal(); showProgress(d.self ? undefined : u.username); });
-    $('[data-pduel]', bg)?.addEventListener('click', () => { closeModal(); Duel.challenge(u.username); });
+    $('[data-pduel]', bg)?.addEventListener('click', () => { closeModal(); Duel.challenge([u.username]); });
   });
 }
 
@@ -548,7 +871,14 @@ async function openPlayer(username) {
 
 const groupUi = { sort: 'mastered' };
 
-async function showGroup(teamId) {
+/* Un formateur qui suit plusieurs groupes passe de l'un a l'autre sans revenir a l'accueil */
+function groupSwitch(data) {
+  if (!data.groups || data.groups.length < 2) return '';
+  return `<div class="group-switch">${data.groups.map(g => `
+    <button class="gs${g.id === data.team.id ? ' on' : ''}" data-gswitch="${g.id}" style="--c:${esc(g.color)}"><i></i>${esc(g.name)}</button>`).join('')}</div>`;
+}
+
+async function showGroup(teamId, isAdminView = teamId != null) {
   if (S.guest) return showLobby();
   let data;
   try { data = await api('GET', '/api/group' + (teamId != null ? `?id=${teamId}` : '')); }
@@ -564,6 +894,7 @@ async function showGroup(teamId) {
   ${topbar()}
   <main class="wrap">
     ${pageHead(`<span class="team-title" style="--c:${esc(data.team.color)}"><i></i>${esc(data.team.name)}</span>`, `${plural(m.length, 'membre')}. Clique sur un membre pour voir sa progression port par port.`)}
+    ${teamId == null || !isAdminView ? groupSwitch(data) : ''}
     <div class="group-kpis">
       <div class="kpi"><b>${avgMast} %</b><span>Maîtrise moyenne</span></div>
       <div class="kpi" style="animation-delay:.06s"><b>${avgAcc} %</b><span>Précision moyenne</span></div>
@@ -582,7 +913,8 @@ async function showGroup(teamId) {
     </section>
   </main>`, root => {
     bindTopbar(root);
-    $('[data-back]', root).addEventListener('click', () => (teamId != null ? showAdmin('teams') : showLobby()));
+    $('[data-back]', root).addEventListener('click', () => (isAdminView ? showAdmin('teams') : showLobby()));
+    $$('[data-gswitch]', root).forEach(b => b.addEventListener('click', () => showGroup(Number(b.dataset.gswitch), false)));
     const draw = () => {
       $$('[data-sort]', root).forEach(b => b.classList.toggle('on', b.dataset.sort === groupUi.sort));
       const k = groupUi.sort;
@@ -596,7 +928,7 @@ async function showGroup(teamId) {
           <span>${x.dailyStreak ? `${ICONS.flame}${x.dailyStreak}` : '0'}</span>
           <span class="gt-last">${ago(x.lastActive)}${ICONS.chevronRight}</span>
         </button>`).join('') : '<div class="empty">Ce groupe n\'a pas encore de membre.</div>';
-      $$('[data-member]', root).forEach(b => b.addEventListener('click', () => { progressBack = () => showGroup(teamId); showProgress(b.dataset.member); }));
+      $$('[data-member]', root).forEach(b => b.addEventListener('click', () => { progressBack = () => showGroup(teamId, isAdminView); showProgress(b.dataset.member); }));
     };
     $$('[data-sort]', root).forEach(b => b.addEventListener('click', () => { groupUi.sort = b.dataset.sort; draw(); }));
     draw();
@@ -670,9 +1002,48 @@ async function adminCall(method, url, body, okMsg) {
   } catch (e) { toastError(e.message); return null; }
 }
 
-function teamOptions(selected, withNone = true) {
-  return (withNone ? `<option value=""${selected == null ? ' selected' : ''}>Sans groupe</option>` : '') +
-    adminState.teams.map(t => `<option value="${t.id}" data-color="${esc(t.color)}"${t.id === selected ? ' selected' : ''}>${esc(t.name)}</option>`).join('');
+function groupsCell(u, editable) {
+  const list = adminState.teams.filter(t => u.teams.includes(t.id));
+  const chips = list.length
+    ? list.slice(0, 2).map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('') + (list.length > 2 ? `<span class="gchip more">+${list.length - 2}</span>` : '')
+    : `<span class="gnone">${u.role === 'root' ? 'Hors groupe' : 'Sans groupe'}</span>`;
+  return editable
+    ? `<button type="button" class="ugroups" data-ugroups="${esc(u.username)}" title="Groupes de ${esc(u.username)}">${chips}<span class="ug-edit">${ICONS.chevronRight}</span></button>`
+    : `<span class="ugroups static">${chips}</span>`;
+}
+
+/* Fenetre d'appartenance : chaque groupe s'active ou se coupe d'un clic, sans bouton enregistrer */
+function groupsModal(name, done) {
+  const user = () => adminState.users.find(u => u.username === name);
+  const paint = bg => {
+    const u = user();
+    if (!u) return closeModal();
+    $('[data-gm-list]', bg).innerHTML = adminState.teams.length ? adminState.teams.map(t => {
+      const on = u.teams.includes(t.id);
+      return `
+        <button type="button" class="gm-row${on ? ' on' : ''}" data-gm="${t.id}" aria-pressed="${on}" style="--c:${esc(t.color)}">
+          <i class="dot"></i>
+          <span><b>${esc(t.name)}</b><small>${plural(t.members, 'membre')}</small></span>
+          <span class="switch${on ? ' on' : ''}"><i></i></span>
+        </button>`;
+    }).join('') : '<div class="empty">Aucun groupe pour le moment. Crée-en un dans l\'onglet Groupes et droits.</div>';
+    $('[data-gm-sum]', bg).textContent = u.teams.length
+      ? `Membre de ${plural(u.teams.length, 'groupe')}. Ses droits sont cumulés : chaque droit accordé par un de ses groupes s'applique.`
+      : 'Sans groupe, il suit les droits par défaut.';
+    $$('[data-gm]', bg).forEach(b => b.addEventListener('click', async () => {
+      const id = Number(b.dataset.gm);
+      const on = user().teams.includes(id);
+      b.disabled = true;
+      const r = await adminCall('PATCH', '/api/admin/users', on ? { username: name, removeTeam: id } : { username: name, addTeam: id });
+      if (r) paint(bg); else b.disabled = false;
+    }));
+  };
+  const bg = modal(`
+    <div class="modal-head"><h2>Groupes de ${esc(name)}</h2><button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button></div>
+    <p class="note" data-gm-sum></p>
+    <div class="gm-list" data-gm-list></div>
+    <div class="modal-actions"><button class="btn" data-close>Terminé</button></div>`, b => paint(b), { cls: 'narrow' });
+  bg.onClosed = () => done?.();
 }
 
 function roleOptions(selected) {
@@ -682,7 +1053,7 @@ function roleOptions(selected) {
 }
 
 function adminUsers(panel) {
-  const st = adminState;
+  let st = adminState;
   panel.innerHTML = `
     <div class="admin-grid">
       <section class="card section">
@@ -700,15 +1071,15 @@ function adminUsers(panel) {
           <div class="field"><label for="nu-name">Pseudo</label><input class="input" id="nu-name" maxlength="16" autocomplete="off"></div>
           <div class="field"><label for="nu-pass">Mot de passe</label><input class="input" id="nu-pass" type="password" maxlength="128" autocomplete="new-password"></div>
           <div class="field"><label for="nu-role">Statut</label><select class="select" id="nu-role">${roleOptions('user')}</select></div>
-          <div class="field"><label for="nu-team">Groupe</label><select class="select" id="nu-team">${teamOptions(null)}</select></div>
+          ${st.teams.length ? `<div class="field"><label>Groupes</label><div class="chip-pick" data-nu-teams>${st.teams.map(t => `<button type="button" class="cp" data-nt="${t.id}" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</button>`).join('')}</div></div>` : ''}
           <button class="btn green block" type="submit">Créer le compte</button>
         </form>
         <section class="card section legend-card">
           <h2>Statuts</h2>
           <dl>
-            <dt><span class="role">Joueur</span></dt><dd>Droits de son groupe, ou droits par défaut sans groupe.</dd>
+            <dt><span class="role">Joueur</span></dt><dd>Droits cumulés de ses groupes, ou droits par défaut sans groupe.</dd>
             <dt><span class="role isolated">Joueur isolé</span></dt><dd>Ne voit personne et n'apparaît nulle part. Pas de duel.</dd>
-            <dt><span class="role admin">Administrateur</span></dt><dd>Droits du groupe, plus la modification des ports.</dd>
+            <dt><span class="role admin">Administrateur</span></dt><dd>Droits de ses groupes, plus la modification des ports.</dd>
             <dt><span class="role root">Super admin</span></dt><dd>Tous les droits et l'accès à cette page. Nommé par root uniquement.</dd>
           </dl>
         </section>
@@ -716,23 +1087,24 @@ function adminUsers(panel) {
     </div>`;
 
   const draw = () => {
+    st = adminState;
     const f = adminUi.filter.trim().toLowerCase();
     const users = st.users.filter(u => !f || u.username.toLowerCase().includes(f));
     const count = r => st.users.filter(u => u.role === r).length;
     $('[data-ucount]', panel).textContent = `${plural(st.users.length, 'compte')} : ${count('user')} ${count('user') > 1 ? 'joueurs' : 'joueur'}, ${count('isolated')} ${count('isolated') > 1 ? 'isolés' : 'isolé'}, ${count('admin')} admin, ${count('superadmin') + count('root')} super admin.`;
     $('[data-users]', panel).innerHTML = users.map((u, i) => {
       const fixed = u.role === 'root' || u.username === S.user.username || (u.role === 'superadmin' && !S.user.root);
-      const team = st.teams.find(t => t.id === u.team_id);
+      const groupsEditable = u.role !== 'root' && !(u.role === 'superadmin' && !S.user.root && u.username !== S.user.username);
       return `
         <div class="user-row" style="animation-delay:${Math.min(i, 15) * 25}ms">
           ${avatar(u)}
           <div class="who"><b>${esc(u.username)}${u.username === S.user.username ? ' <small class="you">toi</small>' : ''}</b><small>${plural(u.games, 'partie')}, ${u.last_game ? `vu ${ago(u.last_game)}` : `inscrit le ${dateFr(u.created_at)}`}</small></div>
           ${fixed
             ? `<span class="role ${u.role === 'root' || u.role === 'superadmin' ? 'root' : u.role}">${ROLE_NAMES[u.role]}</span>
-               <span class="muted small">${u.role === 'root' ? 'Hors groupe' : team ? esc(team.name) : 'Sans groupe'}</span>
+               ${groupsCell(u, groupsEditable)}
                <span></span>`
             : `<select class="select small" data-role="${esc(u.username)}" aria-label="Statut de ${esc(u.username)}">${roleOptions(u.role)}</select>
-               <select class="select small" data-uteam="${esc(u.username)}" aria-label="Groupe de ${esc(u.username)}">${teamOptions(u.team_id)}</select>
+               ${groupsCell(u, true)}
                <span class="acts">
                  <button class="icon-btn" data-uprog="${esc(u.username)}" title="Voir sa progression">${glyph('chart')}</button>
                  <button class="icon-btn" data-pass="${esc(u.username)}" title="Changer le mot de passe">${ICONS.key}</button>
@@ -746,10 +1118,7 @@ function adminUsers(panel) {
     $$('[data-role]', panel).forEach(s => s.addEventListener('change', async () => {
       if (await adminCall('PATCH', '/api/admin/users', { username: s.dataset.role, role: s.value }, `${s.dataset.role} est maintenant ${ROLE_NAMES[s.value].toLowerCase()}`)) draw();
     }));
-    $$('[data-uteam]', panel).forEach(s => s.addEventListener('change', async () => {
-      const t = st.teams.find(x => String(x.id) === s.value);
-      if (await adminCall('PATCH', '/api/admin/users', { username: s.dataset.uteam, teamId: s.value || null }, t ? `${s.dataset.uteam} rejoint ${t.name}` : `${s.dataset.uteam} n'a plus de groupe`)) draw();
-    }));
+    $$('[data-ugroups]', panel).forEach(b => b.addEventListener('click', () => groupsModal(b.dataset.ugroups, draw)));
     $$('[data-uprog]', panel).forEach(b => b.addEventListener('click', () => { progressBack = () => showAdmin('users'); showProgress(b.dataset.uprog); }));
     $$('[data-pass]', panel).forEach(b => b.addEventListener('click', () => passwordModal(b.dataset.pass)));
     $$('[data-wipe]', panel).forEach(b => b.addEventListener('click', () => wipeModal(b.dataset.wipe, draw)));
@@ -767,10 +1136,17 @@ function adminUsers(panel) {
     const name = $('#nu-name', panel);
     const pass = $('#nu-pass', panel);
     const r = await adminCall('POST', '/api/admin/users', {
-      username: name.value.trim(), password: pass.value, role: $('#nu-role', panel).value, teamId: $('#nu-team', panel).value || null,
+      username: name.value.trim(), password: pass.value, role: $('#nu-role', panel).value,
+      teamIds: $$('[data-nt].on', panel).map(b => Number(b.dataset.nt)),
     }, `Compte ${name.value.trim()} créé`);
-    if (r) { name.value = ''; pass.value = ''; draw(); }
+    if (r) {
+      name.value = '';
+      pass.value = '';
+      $$('[data-nt]', panel).forEach(b => b.classList.remove('on'));
+      draw();
+    }
   });
+  $$('[data-nt]', panel).forEach(b => b.addEventListener('click', () => b.classList.toggle('on')));
 }
 
 function passwordModal(name) {
@@ -865,8 +1241,8 @@ function drawTeamEditor(panel) {
     if (!c) cats.push(c = { name: p.cat, items: [] });
     c.items.push(p);
   }
-  const members = isDefault ? [] : st.users.filter(u => u.team_id === team.id);
-  const others = isDefault ? [] : st.users.filter(u => u.team_id !== team.id && u.role !== 'root');
+  const members = isDefault ? [] : st.users.filter(u => u.teams.includes(team.id));
+  const others = isDefault ? [] : st.users.filter(u => !u.teams.includes(team.id) && u.role !== 'root');
 
   box.innerHTML = `
     <div class="team-edit-in">
@@ -891,7 +1267,7 @@ function drawTeamEditor(panel) {
               <span class="toggle"><input type="checkbox" data-perm="${p.key}" data-cat="${ci}" ${perms[p.key] ? 'checked' : ''}><i></i></span>
             </label>`).join('')}
         </div>`).join('')}
-      <p class="note">Les super admins ont toujours tous les droits. Un joueur isolé ignore les droits de visibilité et de duel. Le statut Administrateur ajoute la modification des ports.</p>
+      <p class="note">Les super admins ont toujours tous les droits. Un joueur isolé ignore les droits de visibilité et de duel. Le statut Administrateur ajoute la modification des ports. Un joueur membre de plusieurs groupes cumule leurs droits.</p>
       ${isDefault ? '' : `
         <div class="perm-cat">
           <div class="perm-cat-head"><h3>Membres (${members.length})</h3></div>
@@ -945,16 +1321,16 @@ function drawTeamEditor(panel) {
     }
   }));
   $$('[data-rm]', box).forEach(b => b.addEventListener('click', async () => {
-    if (await adminCall('PATCH', '/api/admin/users', { username: b.dataset.rm, teamId: null }, `${b.dataset.rm} retiré du groupe`)) { refreshTeamList(panel); drawTeamEditor(panel); }
+    if (await adminCall('PATCH', '/api/admin/users', { username: b.dataset.rm, removeTeam: team.id }, `${b.dataset.rm} retiré du groupe`)) { refreshTeamList(panel); drawTeamEditor(panel); }
   }));
   $('[data-addm]', box)?.addEventListener('change', async e => {
     const name = e.target.value;
     if (!name) return;
-    if (await adminCall('PATCH', '/api/admin/users', { username: name, teamId: team.id }, `${name} rejoint ${team.name}`)) { refreshTeamList(panel); drawTeamEditor(panel); }
+    if (await adminCall('PATCH', '/api/admin/users', { username: name, addTeam: team.id }, `${name} rejoint ${team.name}`)) { refreshTeamList(panel); drawTeamEditor(panel); }
   });
   $('[data-track]', box).addEventListener('click', () => showGroup(team.id));
   $('[data-tdel]', box).addEventListener('click', async () => {
-    if (!(await confirmBox(`Supprimer le groupe ${team.name} ?`, 'Ses membres passent sans groupe et suivent les droits par défaut. Leurs scores sont conservés.', 'Supprimer'))) return;
+    if (!(await confirmBox(`Supprimer le groupe ${team.name} ?`, 'Ses membres le quittent. Ceux qui n\'ont plus aucun groupe suivent les droits par défaut. Les scores sont conservés.', 'Supprimer'))) return;
     if (await adminCall('DELETE', '/api/admin/teams', { id: team.id }, `Groupe ${team.name} supprimé`)) { adminUi.team = 'default'; adminTeams(panel); enhanceSelects(panel); }
   });
 }
