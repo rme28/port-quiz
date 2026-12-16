@@ -106,6 +106,10 @@ const ICONS = {
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   key: svg('<circle cx="8" cy="15.5" r="4"/><path d="M10.9 12.6L20 3.5M16.5 7l2.5 2.5M14 9.5l2 2"/>'),
   eraser: svg('<path d="M3 3l18 18M10.5 5H20v9.5M18 18H6a2 2 0 0 1-2-2V6"/>'),
+  chevron: svg('<path d="M6 9l6 6 6-6"/>', 'fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"'),
+  tick: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"'),
+  lock: svg('<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>'),
+  ghost: svg('<path d="M5 21V11a7 7 0 0 1 14 0v10l-2.4-1.8L14.3 21 12 19.2 9.7 21l-2.3-1.8z"/><path d="M9.5 10.5h.01M14.5 10.5h.01"/>'),
   users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.5 3.3-5.5 6.5-5.5s5.9 2 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c2 .7 3.2 2.5 3.5 5.2"/>'),
 };
 
@@ -165,7 +169,10 @@ const MODES = {
 };
 const MODE_KEYS = Object.keys(MODES);
 
+const GUEST = { username: 'Invité', avatar: 'ghost', color: '#c8ced6', guest: true };
+
 const S = {
+  guest: false,
   user: null,
   stats: {},
   overview: null,
@@ -186,6 +193,90 @@ document.addEventListener('keydown', e => {
   if (keyHandler) keyHandler(e);
 });
 
+/* Remplace chaque <select class="select"> par une liste deroulante dessinee, le select reste la source de verite */
+function enhanceSelects(root) {
+  $$('select.select', root).forEach(sel => {
+    if (sel.dataset.enhanced) return;
+    sel.dataset.enhanced = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'dd' + (sel.classList.contains('small') ? ' small' : '');
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.append(sel);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dd-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    if (sel.getAttribute('aria-label')) btn.setAttribute('aria-label', sel.getAttribute('aria-label'));
+    if (sel.id) {
+      btn.id = sel.id + '-dd';
+      const lab = $(`label[for="${sel.id}"]`, root);
+      if (lab) lab.htmlFor = btn.id;
+    }
+    wrap.append(btn);
+    const sync = () => { btn.innerHTML = `<span>${esc(sel.selectedOptions[0]?.text || '')}</span>${ICONS.chevron}`; };
+    sync();
+
+    let menu = null;
+    let active = 0;
+    const paint = () => $$('.dd-opt', menu).forEach((o, j) => o.classList.toggle('active', j === active));
+    const close = () => {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      wrap.classList.remove('open');
+      document.removeEventListener('mousedown', outside, true);
+      document.removeEventListener('keydown', keys, true);
+    };
+    const choose = i => {
+      if (sel.selectedIndex !== i) {
+        sel.selectedIndex = i;
+        sync();
+        sel.dispatchEvent(new Event('change'));
+      }
+      close();
+      btn.focus();
+    };
+    const outside = e => { if (!wrap.contains(e.target)) close(); };
+    const keys = e => {
+      const handled = { Escape: 1, ArrowDown: 1, ArrowUp: 1, Enter: 1, ' ': 1, Home: 1, End: 1 };
+      if (e.key === 'Tab') return close();
+      if (!handled[e.key]) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const n = sel.options.length;
+      if (e.key === 'Escape') { close(); btn.focus(); }
+      else if (e.key === 'ArrowDown') { active = (active + 1) % n; paint(); }
+      else if (e.key === 'ArrowUp') { active = (active - 1 + n) % n; paint(); }
+      else if (e.key === 'Home') { active = 0; paint(); }
+      else if (e.key === 'End') { active = n - 1; paint(); }
+      else choose(active);
+    };
+    const open = () => {
+      active = Math.max(0, sel.selectedIndex);
+      menu = document.createElement('div');
+      menu.className = 'dd-menu';
+      menu.setAttribute('role', 'listbox');
+      menu.innerHTML = [...sel.options].map((o, i) =>
+        `<button type="button" role="option" class="dd-opt${i === sel.selectedIndex ? ' selected' : ''}" data-i="${i}">${esc(o.text)}${ICONS.tick}</button>`).join('');
+      wrap.append(menu);
+      wrap.classList.add('open');
+      const r = btn.getBoundingClientRect();
+      if (innerHeight - r.bottom < menu.offsetHeight + 16 && r.top > menu.offsetHeight + 16) menu.classList.add('up');
+      paint();
+      $$('.dd-opt', menu).forEach(o => {
+        o.addEventListener('click', () => choose(Number(o.dataset.i)));
+        o.addEventListener('mousemove', () => { active = Number(o.dataset.i); paint(); });
+      });
+      document.addEventListener('mousedown', outside, true);
+      document.addEventListener('keydown', keys, true);
+    };
+    btn.addEventListener('click', () => (menu ? close() : open()));
+    btn.addEventListener('keydown', e => {
+      if (!menu && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); open(); }
+    });
+  });
+}
+
 function clearTimers() {
   S.timers.forEach(clearInterval);
   S.timers = [];
@@ -200,6 +291,7 @@ function mount(view, html, after) {
     app.innerHTML = `<div class="screen">${html}</div>`;
     window.scrollTo(0, 0);
     if (after) after(app.firstElementChild);
+    enhanceSelects(app);
   };
   const cur = app.firstElementChild;
   if (cur && !reducedMotion) {
@@ -215,8 +307,8 @@ function topbar() {
     <a class="logo" href="#/" data-home>${ICONS.logo}<span>Port Quiz</span></a>
     <div class="topbar-right">
       <button class="icon-btn" data-sound title="Activer ou couper le son">${Sound.on ? ICONS.soundOn : ICONS.soundOff}</button>
-      <button class="me-chip" data-profile title="Mon profil">${avatar(u)}<b class="me-name">${esc(u.username)}</b></button>
-      <button class="icon-btn" data-logout title="Se déconnecter">${ICONS.logout}</button>
+      <button class="me-chip" data-profile title="${S.guest ? 'Créer un compte' : 'Mon profil'}">${avatar(u)}<b class="me-name">${esc(u.username)}</b></button>
+      <button class="icon-btn" data-logout title="${S.guest ? 'Quitter le mode invité' : 'Se déconnecter'}">${ICONS.logout}</button>
     </div>
   </header>`;
 }
@@ -227,13 +319,31 @@ function bindTopbar(root) {
     e.currentTarget.innerHTML = Sound.toggle() ? ICONS.soundOn : ICONS.soundOff;
     Sound.hint();
   });
-  $('[data-profile]', root)?.addEventListener('click', openProfile);
+  $('[data-profile]', root)?.addEventListener('click', () => (S.guest ? leaveGuest('register') : openProfile()));
   $('[data-logout]', root)?.addEventListener('click', async () => {
+    if (S.guest) return leaveGuest('login');
     await api('POST', '/api/logout').catch(() => {});
     S.user = null;
     stopEvents();
     showAuth();
   });
+}
+
+function enterGuest() {
+  sessionStorage.setItem('pq_guest', '1');
+  S.guest = true;
+  S.user = GUEST;
+  S.stats = {};
+  showLobby();
+}
+
+function leaveGuest(tab) {
+  sessionStorage.removeItem('pq_guest');
+  S.guest = false;
+  S.user = null;
+  if (S.game) api('POST', '/api/game/quit', { gameId: S.game.id }).catch(() => {});
+  S.game = null;
+  showAuth(tab);
 }
 
 /* =================================================================== */
@@ -255,14 +365,14 @@ function softRefreshLobby() {
 }
 
 function startEvents() {
-  if (S.events || !window.EventSource) return;
+  if (S.events || S.guest || !window.EventSource) return;
   const es = new EventSource('/api/events');
   S.events = es;
   es.addEventListener('ports', e => {
     const d = JSON.parse(e.data);
     if (S.view === 'ports') reloadPorts(d.action !== 'delete' ? d.port : null);
     softRefreshLobby();
-    if (d.by && d.by !== S.user?.username && S.view !== 'game') {
+    if (d.by && d.by !== S.user?.username && S.view !== 'game' && !S.user?.isolated) {
       const text = {
         add: `${d.by} a ajouté le port ${d.port}`,
         edit: `${d.by} a modifié le port ${d.port}`,
@@ -275,7 +385,7 @@ function startEvents() {
   es.addEventListener('scores', e => {
     const d = JSON.parse(e.data);
     softRefreshLobby();
-    if (d.record && d.username !== S.user?.username && S.view !== 'game') {
+    if (d.record && d.username !== S.user?.username && S.view !== 'game' && !S.user?.isolated) {
       toast(`${d.username} établit un nouveau record en ${MODES[d.mode].name} : ${fmt(d.score)}`, { long: true });
     }
   });
@@ -383,7 +493,8 @@ async function showAuth(tab = 'login') {
           <div class="form-error" data-error></div>
           <button class="btn block" type="submit">${login ? 'Se connecter' : 'Créer mon compte'}</button>
         </form>
-        <div class="auth-alt">${login ? 'Pas encore de compte ?' : 'Déjà inscrit ?'} <button class="switch-link" data-switch>${login ? 'Créer un compte' : 'Se connecter'}</button></div>`;
+        <div class="auth-alt">${login ? 'Pas encore de compte ?' : 'Déjà inscrit ?'} <button class="switch-link" data-switch>${login ? 'Créer un compte' : 'Se connecter'}</button></div>
+        <div class="guest-line"><button class="guest-link" data-guest>Jouer en mode invité (pas de compte mais pas de tableau des scores)</button></div>`;
       const user = $('#f-user', card);
       const pass = $('#f-pass', card);
       const err = $('[data-error]', card);
@@ -394,6 +505,7 @@ async function showAuth(tab = 'login') {
         user.addEventListener('input', refresh);
       }
       $('[data-switch]', card).addEventListener('click', () => draw(login ? 'register' : 'login'));
+      $('[data-guest]', card).addEventListener('click', enterGuest);
       $('form', card).addEventListener('submit', async e => {
         e.preventDefault();
         err.textContent = '';
@@ -403,6 +515,8 @@ async function showAuth(tab = 'login') {
           const body = { username: user.value.trim(), password: pass.value };
           if (!login) Object.assign(body, look);
           const r = await api('POST', login ? '/api/login' : '/api/register', body);
+          sessionStorage.removeItem('pq_guest');
+          S.guest = false;
           S.user = r.user;
           S.stats = r.stats || {};
           Sound.end(true);
@@ -433,12 +547,15 @@ function modeArt(m) {
 function modeFoot(m) {
   const rec = S.overview?.modes?.[m]?.record;
   const mine = S.stats?.[m]?.best;
+  if (S.guest) return '<div><span>Mode invité</span><b>Non enregistré</b></div>';
+  if (S.user.isolated) return `<div><span>Ton meilleur</span><b>${mine != null ? fmt(mine) : 'Aucun'}</b></div>`;
   return `
     <div><span>Record</span><b>${rec ? fmt(rec.score) : 'Libre'}</b></div>
     <div><span>Ton meilleur</span><b>${mine != null ? fmt(mine) : 'Aucun'}</b></div>`;
 }
 
 async function showLobby() {
+  if (S.guest) return renderLobby();
   try {
     const [ov, me] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/me')]);
     S.overview = ov;
@@ -450,12 +567,20 @@ async function showLobby() {
     toastError('Serveur injoignable');
   }
   startEvents();
-  if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
+  renderLobby();
+}
 
-  mount('lobby', `
-  ${topbar()}
-  <main class="wrap lobby">
-    <div>
+function renderLobby() {
+  if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
+  const guest = S.guest;
+  const isolated = !guest && S.user.isolated;
+
+  const beatCard = guest ? `
+      <section class="card info-card">
+        <div class="trophy">${ICONS.ghost}</div>
+        <div><b>Tu joues en mode invité</b><span>Tes parties ne sont pas enregistrées et le classement n'est pas visible.</span></div>
+        <button class="btn small" data-signup>Créer un compte</button>
+      </section>` : `
       <section class="card beat">
         <div class="trophy">${ICONS.trophy}</div>
         <div class="beat-main">
@@ -466,7 +591,33 @@ async function showLobby() {
           <div class="beat-score" data-beat-score>0</div>
           <div class="beat-holder" data-beat-holder></div>
         </div>
-      </section>
+      </section>`;
+
+  const rankingCard = guest ? `
+    <aside class="card ranking">
+      <div class="ranking-head"><h2>Classement</h2></div>
+      <div class="empty">${ICONS.lock}<div>Le classement n'est pas disponible en mode invité.<br>Crée un compte pour enregistrer tes scores.</div></div>
+    </aside>` : `
+    <aside class="card ranking">
+      <div class="ranking-head">
+        <h2>${isolated ? 'Mes scores' : 'Classement'}</h2>
+        <div class="ranking-controls">
+          <div class="segmented" data-bmodes>${MODE_KEYS.map(m => `<button data-bmode="${m}">${MODES[m].name}</button>`).join('')}</div>
+          <div class="segmented">
+            <button data-period="week">7 jours</button>
+            <button data-period="all">Toujours</button>
+          </div>
+        </div>
+      </div>
+      <ol class="rows" data-rows></ol>
+      <div class="ranking-foot" data-me></div>
+    </aside>`;
+
+  mount('lobby', `
+  ${topbar()}
+  <main class="wrap lobby">
+    <div>
+      ${beatCard}
       <div class="modes">
         ${MODE_KEYS.map(m => `
           <button class="mode ${m}" data-mode="${m}">
@@ -479,7 +630,7 @@ async function showLobby() {
       <div class="shortcuts">
         <button class="tile" data-go-ports>
           <span class="tile-icon">${ICONS.list}</span>
-          <span><b>Liste des ports</b><small data-port-count>${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ${fmt(S.overview?.ports)} ports</small></span>
+          <span><b>Liste des ports</b><small data-port-count>${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ports et leurs protocoles</small></span>
         </button>
         ${S.user.root ? `
         <button class="tile" data-go-admin>
@@ -488,20 +639,7 @@ async function showLobby() {
         </button>` : ''}
       </div>
     </div>
-    <aside class="card ranking">
-      <div class="ranking-head">
-        <h2>Classement</h2>
-        <div class="ranking-controls">
-          <div class="segmented" data-bmodes>${MODE_KEYS.map(m => `<button data-bmode="${m}">${MODES[m].name}</button>`).join('')}</div>
-          <div class="segmented">
-            <button data-period="week">7 jours</button>
-            <button data-period="all">Toujours</button>
-          </div>
-        </div>
-      </div>
-      <ol class="rows" data-rows></ol>
-      <div class="ranking-foot" data-me></div>
-    </aside>
+    ${rankingCard}
   </main>`, root => {
     bindTopbar(root);
     $$('[data-mode]', root).forEach(b => b.addEventListener('click', () => startGame(b.dataset.mode)));
@@ -509,8 +647,11 @@ async function showLobby() {
     $('[data-go-admin]', root)?.addEventListener('click', showAdmin);
     $$('[data-bmode]', root).forEach(b => b.addEventListener('click', () => { S.board.mode = b.dataset.bmode; loadBoard(); }));
     $$('[data-period]', root).forEach(b => b.addEventListener('click', () => { S.board.period = b.dataset.period; loadBoard(); }));
-    loadBoard();
-    runBeat(root);
+    $('[data-signup]', root)?.addEventListener('click', () => leaveGuest('register'));
+    if (!guest) {
+      loadBoard();
+      runBeat(root);
+    }
     keyHandler = e => {
       if (e.target.matches('input')) return;
       const i = ['1', '2', '3'].indexOf(e.key);
@@ -525,8 +666,6 @@ function updateLobbyNumbers() {
     const f = $(`[data-foot="${m}"]`);
     if (f) f.innerHTML = modeFoot(m);
   }
-  const pc = $('[data-port-count]');
-  if (pc) pc.textContent = `${S.user.admin ? 'Consulter et modifier' : 'Consulter'} les ${fmt(S.overview?.ports)} ports`;
   S.beatRedraw?.(false);
 }
 
@@ -538,7 +677,9 @@ function runBeat(root) {
     const info = S.overview?.modes?.[m] || {};
     const pick = info.week || info.record;
     $$('[data-beat]', root).forEach(b => b.classList.toggle('on', b.dataset.beat === m));
-    $('[data-beat-title]', root).textContent = info.week ? 'Score à battre cette semaine' : 'Record à battre';
+    $('[data-beat-title]', root).textContent = S.user.isolated
+      ? (info.week ? 'Ton record cette semaine' : 'Ton record à battre')
+      : (info.week ? 'Score à battre cette semaine' : 'Record à battre');
     const scoreEl = $('[data-beat-score]', root);
     const target = pick ? pick.score : 0;
     countUp(scoreEl, animate ? 0 : lastScore, target, animate ? 700 : 0);
@@ -546,7 +687,7 @@ function runBeat(root) {
     const holder = $('[data-beat-holder]', root);
     holder.innerHTML = pick
       ? `${avatar(pick)}<span><b>${esc(pick.username)}</b>, ${ago(pick.created_at)}</span>`
-      : '<span>Personne pour le moment. La place est libre.</span>';
+      : `<span>${S.user.isolated ? 'Pas encore de score dans ce mode.' : 'Personne pour le moment. La place est libre.'}</span>`;
     if (animate) {
       holder.classList.remove('fade-swap');
       void holder.offsetWidth;
@@ -585,6 +726,10 @@ async function loadBoard() {
           <span class="row-score">${fmt(row.score)}</span>
         </li>`).join('')
       : `<li class="empty">${ICONS.trophy}<div>Aucun score ${period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>Sois le premier à t'inscrire ici.</div></li>`;
+    if (r.private) {
+      $('[data-me]').innerHTML = `<span class="private-note">${ICONS.lock} Classement privé, seuls tes scores sont visibles</span>`;
+      return;
+    }
     $('[data-me]').innerHTML = r.me
       ? `<span>Ta place</span><span><b>${r.me.rank}${r.me.rank === 1 ? 'er' : 'e'}</b> avec ${fmt(r.me.score)} points</span>`
       : `<span>Tu n'es pas encore classé en ${MODES[mode].name}</span>`;
@@ -606,6 +751,7 @@ function modal(html, bind) {
   document.body.append(bg);
   $$('[data-close]', bg).forEach(b => b.addEventListener('click', closeModal));
   if (bind) bind(bg);
+  enhanceSelects(bg);
   return bg;
 }
 function closeModal() {
@@ -673,7 +819,7 @@ function openProfile() {
 
 async function startGame(mode) {
   let r;
-  try { r = await api('POST', '/api/game/start', { mode }); }
+  try { r = await api('POST', '/api/game/start', { mode, guest: S.guest || undefined }); }
   catch (e) { if (e.status === 401) return showAuth(); return toastError(e.message); }
   S.game = {
     id: r.gameId,
@@ -1034,7 +1180,8 @@ function showResults(res) {
   const acc = res.answered ? Math.round((res.correct / res.answered) * 100) : 0;
   let badge = `<div class="badge-big grey">${ICONS.flag}</div>`;
   let title = 'Partie terminée';
-  if (res.worldRecord) { badge = `<div class="badge-big gold">${ICONS.trophy}</div>`; title = 'Nouveau record !'; }
+  if (res.guest) { /* rien a celebrer cote classement */ }
+  else if (res.worldRecord) { badge = `<div class="badge-big gold">${ICONS.trophy}</div>`; title = 'Nouveau record !'; }
   else if (res.personalBest && res.score > 0) {
     badge = `<div class="badge-big green">${ICONS.star}</div>`;
     title = res.previousBest == null ? 'Premier score enregistré' : 'Record personnel battu !';
@@ -1042,6 +1189,7 @@ function showResults(res) {
   Sound.end(res.worldRecord || res.personalBest);
 
   const subs = [MODES[mode].name];
+  if (res.guest) subs.push('mode invité, score non enregistré');
   if (res.livesBonus) subs.push(`dont ${fmt(res.livesBonus)} points de bonus pour les vies restantes`);
   if (res.previousBest != null && !res.personalBest) subs.push(`ton record est de ${fmt(res.previousBest)}`);
 
@@ -1063,11 +1211,14 @@ function showResults(res) {
       <div class="kpi"><b>${res.correct} sur ${res.answered}</b><span>Bonnes réponses</span></div>
       <div class="kpi" style="animation-delay:.06s"><b>${acc} %</b><span>Précision</span></div>
       <div class="kpi" style="animation-delay:.12s"><b>${res.bestCombo}</b><span>Meilleure série</span></div>
-      <div class="kpi" style="animation-delay:.18s"><b>${res.rank}${res.rank === 1 ? 'er' : 'e'}</b><span>Au classement</span></div>
+      ${res.rank
+        ? `<div class="kpi" style="animation-delay:.18s"><b>${res.rank}${res.rank === 1 ? 'er' : 'e'}</b><span>Au classement</span></div>`
+        : `<div class="kpi" style="animation-delay:.18s"><b>${clock(res.durationMs)}</b><span>Durée</span></div>`}
     </div>
     ${mistakes ? `<div class="review"><h2>À revoir</h2><ul>${mistakes}</ul></div>` : (res.answered ? '<p class="muted" style="margin-bottom:30px">Aucune erreur, sans faute.</p>' : '')}
     <div class="result-actions">
       <button class="btn soft" data-menu>Accueil</button>
+      ${res.guest ? '<button class="btn soft" data-signup>Créer un compte</button>' : ''}
       <button class="btn" data-again>Rejouer</button>
     </div>
   </section>`, root => {
@@ -1076,11 +1227,12 @@ function showResults(res) {
     if (res.worldRecord || (res.personalBest && res.score > 0)) setTimeout(confetti, 350);
     $('[data-again]', root).addEventListener('click', () => startGame(mode));
     $('[data-menu]', root).addEventListener('click', showLobby);
+    $('[data-signup]', root)?.addEventListener('click', () => leaveGuest('register'));
     keyHandler = e => {
       if (e.key === 'Enter') { e.preventDefault(); startGame(mode); }
       if (e.key === 'Escape') showLobby();
     };
-    api('GET', '/api/me').then(r => { S.stats = r.stats || S.stats; }).catch(() => {});
+    if (!S.guest) api('GET', '/api/me').then(r => { S.stats = r.stats || S.stats; }).catch(() => {});
   });
 }
 
@@ -1242,8 +1394,8 @@ async function showAdmin() {
           <p>Un avatar et une couleur lui sont attribués au hasard.</p>
           <div class="field"><label for="nu-name">Pseudo</label><input class="input" id="nu-name" maxlength="16" autocomplete="off"></div>
           <div class="field"><label for="nu-pass">Mot de passe</label><input class="input" id="nu-pass" type="password" maxlength="128" autocomplete="new-password"></div>
-          <div class="field"><label for="nu-role">Rôle</label>
-            <select class="select" id="nu-role"><option value="user">Joueur</option><option value="admin">Administrateur</option></select>
+          <div class="field"><label for="nu-role">Statut</label>
+            <select class="select" id="nu-role"><option value="user">Joueur</option><option value="isolated">Joueur isolé</option><option value="admin">Administrateur</option></select>
           </div>
           <button class="btn green block" type="submit">Créer le compte</button>
         </form>
@@ -1267,15 +1419,18 @@ async function showAdmin() {
 
     const drawUsers = list => {
       users = list;
-      $('[data-ucount]', root).textContent = `${plural(users.length, 'compte')}, dont ${users.filter(u => u.role !== 'user').length} avec des droits d'administration.`;
+      const admins = users.filter(u => u.role === 'admin' || u.role === 'root').length;
+      const isolatedCount = users.filter(u => u.role === 'isolated').length;
+      $('[data-ucount]', root).textContent = `${plural(users.length, 'compte')}, dont ${admins} avec des droits d'administration${isolatedCount ? ` et ${isolatedCount} ${isolatedCount > 1 ? 'isolés' : 'isolé'}` : ''}. Un joueur isolé ne voit ni les autres joueurs ni leurs scores, et n'apparaît pas au classement.`;
       $('[data-users]', root).innerHTML = users.map(u => `
         <div class="user-row">
           ${avatar(u)}
           <div class="who"><b>${esc(u.username)}</b><small>${plural(u.games, 'partie')}, inscrit le ${dateFr(u.created_at)}</small></div>
           ${u.role === 'root'
             ? '<span class="role root">Super admin</span><span></span>'
-            : `<select class="select" data-role="${esc(u.username)}" aria-label="Rôle de ${esc(u.username)}">
+            : `<select class="select small" data-role="${esc(u.username)}" aria-label="Statut de ${esc(u.username)}">
                 <option value="user"${u.role === 'user' ? ' selected' : ''}>Joueur</option>
+                <option value="isolated"${u.role === 'isolated' ? ' selected' : ''}>Joueur isolé</option>
                 <option value="admin"${u.role === 'admin' ? ' selected' : ''}>Administrateur</option>
               </select>
               <span class="acts">
@@ -1284,11 +1439,12 @@ async function showAdmin() {
                 <button class="icon-btn danger" data-del="${esc(u.username)}" title="Supprimer le compte">${ICONS.trash}</button>
               </span>`}
         </div>`).join('');
+      enhanceSelects(root);
 
       $$('[data-role]', root).forEach(s => s.addEventListener('change', async () => {
         try {
           drawUsers((await api('PATCH', '/api/admin/users', { username: s.dataset.role, role: s.value })).users);
-          toast(`${s.dataset.role} est maintenant ${s.value === 'admin' ? 'administrateur' : 'joueur'}`);
+          toast(`${s.dataset.role} est maintenant ${{ admin: 'administrateur', isolated: 'joueur isolé', user: 'joueur' }[s.value]}`);
         } catch (e) { toastError(e.message); }
       }));
       $$('[data-pass]', root).forEach(b => b.addEventListener('click', () => {
@@ -1361,7 +1517,16 @@ async function showAdmin() {
 (async function boot() {
   try {
     const me = await api('GET', '/api/me');
-    if (!me.user) return showAuth();
+    if (!me.user) {
+      if (sessionStorage.getItem('pq_guest')) {
+        S.guest = true;
+        S.user = GUEST;
+        if (location.hash === '#/ports') return showPorts();
+        return showLobby();
+      }
+      return showAuth();
+    }
+    sessionStorage.removeItem('pq_guest');
     S.user = me.user;
     S.stats = me.stats;
     startEvents();

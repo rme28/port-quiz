@@ -5,12 +5,14 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 ## Fonctionnalités
 
 - Comptes joueurs avec pseudo, mot de passe, avatar et couleur.
+- Mode invité sans compte : parties jouables, rien n'est enregistré et le classement n'est pas visible.
 - Trois modes : Classique (3 vies), Mort subite (1 vie) et Chrono (2 minutes, 5 secondes de pénalité par erreur).
 - Trois types de questions : retrouver le numéro d'un port, retrouver le service d'un port, retrouver le protocole (TCP, UDP ou les deux).
 - Points bonus selon la rapidité, multiplicateur de série jusqu'à x3, aide qui divise les points par deux.
 - Classement par mode sur 7 jours ou depuis toujours, score à battre en page d'accueil.
 - Liste des ports consultable par tous. Mode édition réservé aux administrateurs, mis à jour en direct chez tous les joueurs connectés.
-- Compte super administrateur `root` : création et suppression de comptes, attribution du rôle administrateur, changement de mot de passe, remise à zéro du classement, restauration de la liste de ports.
+- Compte super administrateur `root` : création et suppression de comptes, attribution du statut (joueur, joueur isolé, administrateur), changement de mot de passe, remise à zéro du classement, restauration de la liste de ports.
+- Joueur isolé : ses scores sont enregistrés mais il ne voit que les siens et n'apparaît pas dans le classement des autres.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 
 ## Stack

@@ -12,7 +12,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const ROOT_PASSWORD = process.env.ROOT_PASSWORD || '';
 const SESSION_DAYS = 30;
 const PROTOCOLS = ['TCP', 'UDP', 'TCP/UDP'];
-const ROLES = ['user', 'admin', 'root'];
+const ASSIGNABLE = ['user', 'isolated', 'admin'];
 
 /* ------------------------------------------------------------------ */
 /* Base de donnees                                                     */
@@ -102,19 +102,30 @@ const q = {
   board: db.prepare(`
     SELECT u.username, u.avatar, u.color, MAX(s.score) AS score, COUNT(*) AS games
     FROM scores s JOIN users u ON u.id = s.user_id
-    WHERE s.mode = ? AND s.created_at >= ?
+    WHERE s.mode = ? AND s.created_at >= ? AND u.role != 'isolated'
     GROUP BY s.user_id
     ORDER BY score DESC, MIN(s.created_at) ASC
     LIMIT ?`),
+  boardSelf: db.prepare(`
+    SELECT u.username, u.avatar, u.color, MAX(s.score) AS score, COUNT(*) AS games
+    FROM scores s JOIN users u ON u.id = s.user_id
+    WHERE s.mode = ? AND s.created_at >= ? AND s.user_id = ?
+    GROUP BY s.user_id`),
   bestOf: db.prepare('SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND mode = ? AND created_at >= ?'),
   rankAbove: db.prepare(`
     SELECT COUNT(*) AS n FROM (
-      SELECT MAX(score) AS best FROM scores WHERE mode = ? AND created_at >= ? GROUP BY user_id
+      SELECT MAX(s.score) AS best FROM scores s JOIN users u ON u.id = s.user_id
+      WHERE s.mode = ? AND s.created_at >= ? AND u.role != 'isolated' GROUP BY s.user_id
     ) WHERE best > ?`),
   top: db.prepare(`
     SELECT u.username, u.avatar, u.color, s.score, s.created_at
     FROM scores s JOIN users u ON u.id = s.user_id
-    WHERE s.mode = ? AND s.created_at >= ?
+    WHERE s.mode = ? AND s.created_at >= ? AND u.role != 'isolated'
+    ORDER BY s.score DESC, s.created_at ASC LIMIT 1`),
+  topSelf: db.prepare(`
+    SELECT u.username, u.avatar, u.color, s.score, s.created_at
+    FROM scores s JOIN users u ON u.id = s.user_id
+    WHERE s.mode = ? AND s.created_at >= ? AND s.user_id = ?
     ORDER BY s.score DESC, s.created_at ASC LIMIT 1`),
   userStats: db.prepare(`
     SELECT mode, MAX(score) AS best, COUNT(*) AS games, SUM(correct) AS correct, SUM(total) AS total
@@ -162,6 +173,7 @@ function publicUser(u) {
     role: u.role,
     admin: u.role === 'admin' || u.role === 'root',
     root: u.role === 'root',
+    isolated: u.role === 'isolated',
   };
 }
 
@@ -341,12 +353,27 @@ function finishGame(game) {
     game.score += bonus;
   }
   const duration = now - game.startedAt;
-  if (!q.userById.get(game.userId)) return { mode: game.mode, score: game.score, mistakes: [] };
+  const base = {
+    mode: game.mode,
+    score: game.score,
+    correct: game.correct,
+    answered: game.answered,
+    bestCombo: game.bestStreak,
+    durationMs: duration,
+    livesBonus: bonus,
+    mistakes: game.mistakes,
+  };
+  const u = game.guest ? null : q.userById.get(game.userId);
+  if (!u) {
+    game.result = { ...base, guest: true, personalBest: false, previousBest: null, worldRecord: false, rank: null };
+    return game.result;
+  }
+  const isolated = u.role === 'isolated';
   const prevBest = q.bestOf.get(game.userId, game.mode, 0).best;
   const prevTop = q.top.get(game.mode, 0);
   q.insertScore.run(game.userId, game.mode, game.score, game.correct, game.answered, game.bestStreak, duration, now);
-  const rank = q.rankAbove.get(game.mode, 0, game.score).n + 1;
-  const worldRecord = game.score > 0 && (!prevTop || game.score > prevTop.score);
+  const rank = isolated ? null : q.rankAbove.get(game.mode, 0, game.score).n + 1;
+  const worldRecord = !isolated && game.score > 0 && (!prevTop || game.score > prevTop.score);
   game.result = {
     mode: game.mode,
     score: game.score,
@@ -361,8 +388,8 @@ function finishGame(game) {
     rank,
     mistakes: game.mistakes,
   };
-  const u = q.userById.get(game.userId);
-  broadcast('scores', { mode: game.mode, username: u.username, score: game.score, record: worldRecord });
+  if (isolated) broadcast('scores', {});
+  else broadcast('scores', { mode: game.mode, username: u.username, score: game.score, record: worldRecord });
   return game.result;
 }
 
@@ -423,6 +450,16 @@ function requireRoot(req) {
   const u = requireUser(req);
   if (u.role !== 'root') throw new HttpError(403, 'Réservé au super administrateur');
   return u;
+}
+
+/* Une partie invitee est identifiee par son identifiant aleatoire, une partie de joueur par sa session */
+function ownGame(req, gameId) {
+  const game = games.get(String(gameId || ''));
+  if (!game) throw new HttpError(404, 'Partie introuvable');
+  if (game.guest) return game;
+  const u = currentUser(req);
+  if (!u || game.userId !== u.id) throw new HttpError(404, 'Partie introuvable');
+  return game;
 }
 
 function since(period) {
@@ -539,9 +576,14 @@ const routes = {
     const mode = url.searchParams.get('mode');
     if (!MODES[mode]) throw new HttpError(400, 'Mode inconnu');
     const from = since(url.searchParams.get('period'));
+    const u = currentUser(req);
+    if (!u) return { rows: [], me: null };
+    if (u.role === 'isolated') {
+      const own = q.boardSelf.all(mode, from, u.id);
+      return { rows: own, me: own.length ? { score: own[0].score, rank: 1 } : null, private: true };
+    }
     const rows = q.board.all(mode, from, 20);
     let me = null;
-    const u = currentUser(req);
     if (u) {
       const best = q.bestOf.get(u.id, mode, from).best;
       if (best !== null) me = { score: best, rank: q.rankAbove.get(mode, from, best).n + 1 };
@@ -549,11 +591,15 @@ const routes = {
     return { rows, me };
   },
 
-  'GET /api/overview': () => {
+  'GET /api/overview': (req) => {
     const weekFrom = since('week');
+    const u = currentUser(req);
+    const self = u && u.role === 'isolated' ? u.id : null;
     const modes = {};
     for (const m of Object.keys(MODES)) {
-      modes[m] = { record: q.top.get(m, 0) || null, week: q.top.get(m, weekFrom) || null };
+      modes[m] = self
+        ? { record: q.topSelf.get(m, 0, self) || null, week: q.topSelf.get(m, weekFrom, self) || null }
+        : { record: q.top.get(m, 0) || null, week: q.top.get(m, weekFrom) || null };
     }
     return { modes, ...q.counts.get(), ports: q.ports.all().length };
   },
@@ -571,7 +617,7 @@ const routes = {
     const name = String(username).trim();
     checkUsername(name);
     checkPasswordRules(String(password));
-    if (!['user', 'admin'].includes(role)) throw new HttpError(400, 'Rôle inconnu');
+    if (!ASSIGNABLE.includes(role)) throw new HttpError(400, 'Rôle inconnu');
     const avatar = AVATARS[crypto.randomInt(AVATARS.length)];
     const color = COLORS[crypto.randomInt(COLORS.length)];
     q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, Date.now());
@@ -584,8 +630,9 @@ const routes = {
     const { username, role, password } = await readJson(req);
     const u = targetUser(username);
     if (role !== undefined) {
-      if (!['user', 'admin'].includes(role)) throw new HttpError(400, 'Rôle inconnu');
+      if (!ASSIGNABLE.includes(role)) throw new HttpError(400, 'Rôle inconnu');
       q.updateRole.run(role, u.id);
+      broadcast('scores', {});
     }
     if (password !== undefined) {
       checkPasswordRules(String(password));
@@ -627,17 +674,23 @@ const routes = {
   /* ---- Partie ---- */
 
   'POST /api/game/start': async (req) => {
-    const u = requireUser(req);
-    const { mode } = await readJson(req);
+    const u = currentUser(req);
+    const { mode, guest } = await readJson(req);
     const conf = MODES[mode];
     if (!conf) throw new HttpError(400, 'Mode inconnu');
-    for (const [id, g] of games) if (g.userId === u.id) games.delete(id);
+    if (!u) {
+      if (!guest) throw new HttpError(401, 'Connexion requise');
+      if (rateLimited(req, 'guest', 120, 3600e3)) throw new HttpError(429, 'Trop de parties, réessaie plus tard');
+      if (games.size > 5000) throw new HttpError(503, 'Serveur chargé, réessaie dans un instant');
+    } else {
+      for (const [id, g] of games) if (g.userId === u.id) games.delete(id);
+    }
     const pool = q.ports.all();
     if (pool.length < 4) throw new HttpError(500, 'Pas assez de ports en base');
     const now = Date.now();
     const game = {
       id: crypto.randomBytes(16).toString('base64url'),
-      userId: u.id, mode, pool,
+      userId: u ? u.id : null, guest: !u, mode, pool,
       queue: shuffle(pool),
       lives: conf.lives,
       score: 0, streak: 0, bestStreak: 0, correct: 0, answered: 0, index: 0,
@@ -651,10 +704,8 @@ const routes = {
   },
 
   'POST /api/game/hint': async (req) => {
-    const u = requireUser(req);
     const { gameId } = await readJson(req);
-    const game = games.get(gameId);
-    if (!game || game.userId !== u.id) throw new HttpError(404, 'Partie introuvable');
+    const game = ownGame(req, gameId);
     const c = game.current;
     c.hinted = true;
     game.touchedAt = Date.now();
@@ -668,10 +719,8 @@ const routes = {
   },
 
   'POST /api/game/answer': async (req) => {
-    const u = requireUser(req);
     const { gameId, answer } = await readJson(req);
-    const game = games.get(gameId);
-    if (!game || game.userId !== u.id) throw new HttpError(404, 'Partie introuvable');
+    const game = ownGame(req, gameId);
     const now = Date.now();
     game.touchedAt = now;
 
@@ -730,19 +779,19 @@ const routes = {
   },
 
   'POST /api/game/finish': async (req) => {
-    const u = requireUser(req);
     const { gameId } = await readJson(req);
-    const game = games.get(gameId);
-    if (!game || game.userId !== u.id) throw new HttpError(404, 'Partie introuvable');
+    const game = ownGame(req, gameId);
     if (game.mode !== 'chrono' || Date.now() < game.deadline - 1500) throw new HttpError(400, 'La partie n\'est pas terminée');
     return { finished: true, result: finishGame(game) };
   },
 
   'POST /api/game/quit': async (req) => {
-    const u = requireUser(req);
     const { gameId } = await readJson(req);
     const game = games.get(gameId);
-    if (game && game.userId === u.id) games.delete(gameId);
+    if (game) {
+      const u = currentUser(req);
+      if (game.guest || (u && game.userId === u.id)) games.delete(gameId);
+    }
     return { ok: true };
   },
 };
