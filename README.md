@@ -4,15 +4,43 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 
 ## Fonctionnalités
 
+### Jeu
+
 - Comptes joueurs avec pseudo, mot de passe, avatar et couleur.
 - Mode invité sans compte : parties jouables, rien n'est enregistré et le classement n'est pas visible.
-- Trois modes : Classique (3 vies), Mort subite (1 vie) et Chrono (2 minutes, 5 secondes de pénalité par erreur).
+- Trois modes : Classique (3 vies), Mort subite (1 vie) et Chrono (durée et pénalité réglables).
+- Trois paliers de difficulté : Débutant (ports incontournables), Confirmé (ports courants en plus, points x1,5) et Expert (tous les ports, points x2).
 - Trois types de questions : retrouver le numéro d'un port, retrouver le service d'un port, retrouver le protocole (TCP, UDP ou les deux).
 - Points bonus selon la rapidité, multiplicateur de série jusqu'à x3, aide qui divise les points par deux.
-- Classement par mode sur 7 jours ou depuis toujours, score à battre en page d'accueil.
-- Liste des ports consultable par tous. Mode édition réservé aux administrateurs, mis à jour en direct chez tous les joueurs connectés.
-- Compte super administrateur `root` : création et suppression de comptes, attribution du statut (joueur, joueur isolé, administrateur), changement de mot de passe, remise à zéro du classement, restauration de la liste de ports.
-- Joueur isolé : ses scores sont enregistrés mais il ne voit que les siens et n'apparaît pas dans le classement des autres.
+- Défi du jour : la même série de questions pour tout le monde, une seule tentative par jour, classement du jour, de la semaine et série de jours consécutifs.
+- Révision ciblée : les ports ratés ou jamais vus reviennent en priorité, une erreur remet le port un peu plus loin dans la série.
+- Duels en direct : invitation d'un joueur connecté, mêmes questions au même moment, progression de l'adversaire visible en temps réel, abandon égale défaite.
+- Succès : 18 badges bronze, argent et or à débloquer.
+- Progression port par port : taux de réussite, série en cours, ports maîtrisés, en cours, à revoir ou jamais vus.
+- Classement par mode sur 7 jours ou depuis toujours, général ou limité à son groupe.
+- Profil des joueurs : records, duels, défis et succès.
+
+### Groupes et droits
+
+- Les joueurs peuvent être rangés dans des groupes (une classe, une équipe, des formateurs).
+- Chaque groupe a ses propres droits, activables un par un : modes de jeu, paliers, aides, duels (dans le groupe ou en dehors), classement général et de groupe, apparition dans le classement général, consultation des profils, suivi de la progression du groupe, modification de la liste des ports.
+- Les joueurs sans groupe suivent des droits par défaut, eux aussi réglables.
+- Un membre qui a le droit de suivi voit la progression détaillée de chaque membre de son groupe.
+
+### Statuts
+
+- Joueur : droits de son groupe, ou droits par défaut.
+- Joueur isolé : ne voit que ses propres scores, n'apparaît nulle part, pas de duel.
+- Administrateur : droits de son groupe, plus la modification de la liste des ports.
+- Super admin : tous les droits et accès à l'administration. Seul `root` peut nommer ou retirer un super admin.
+- `root` : compte d'administration, ne joue pas, ne fait partie d'aucun groupe et ne peut pas être supprimé.
+
+### Administration
+
+- Joueurs : création, statut, groupe, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
+- Groupes : création, nom, couleur, membres et droits détaillés, enregistrés immédiatement.
+- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès.
+- Données : remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 
 ## Stack
@@ -49,5 +77,5 @@ Le point de contrôle de santé est `/healthz`.
 
 ## Données
 
-La liste de ports initiale est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.
-Une copie du dossier `DATA_DIR` suffit pour sauvegarder comptes, scores et ports.
+La liste de ports initiale, avec le palier de chaque port, est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.
+Une copie du dossier `DATA_DIR` suffit pour sauvegarder comptes, groupes, scores, progression et ports.
