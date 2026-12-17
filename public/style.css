@@ -1288,3 +1288,15 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 .rec-table tbody td:last-child { border-radius: 0 10px 10px 0; }
 .rec-table td b { font-weight: 800; font-variant-numeric: tabular-nums; }
 .rec-table td i { font-style: normal; color: var(--faint); font-size: 13px; }
+
+/* ---------- Listes deroulantes : largeur et superposition ---------- */
+.af-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.dd { min-width: 0; }
+.dd-btn { min-width: 0; }
+.dd-btn > span { min-width: 0; }
+/* Une ligne animee forme sa propre couche : celle qui contient le menu ouvert passe devant les suivantes */
+.dd.open { z-index: 45; }
+:is(.user-row, .field, .card, .section, .row, .team-row, li):has(> .dd.open, > * > .dd.open) { position: relative; z-index: 45; }
+.user-row { animation-fill-mode: backwards; }
+.af-grid > .field:first-child { grid-column: 1 / -1; }
+.af-grid > .field { align-content: start; }
