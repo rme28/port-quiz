@@ -702,6 +702,7 @@ const ACHIEVEMENTS = [
   { code: 'first_game', name: 'Premier pas', desc: 'Terminer une première partie', icon: 'flag', tier: 1 },
   { code: 'streak_10', name: 'Bien lancé', desc: 'Enchaîner 10 bonnes réponses', icon: 'flame', tier: 1 },
   { code: 'streak_25', name: 'Inarrêtable', desc: 'Enchaîner 25 bonnes réponses', icon: 'flame', tier: 3 },
+  { code: 'miss_5', name: 'Gros looser', desc: 'Enchaîner 5 erreurs dans une partie', icon: 'slump', tier: 1 },
   { code: 'flawless', name: 'Sans une égratignure', desc: 'Finir une partie Classique sans perdre de vie', icon: 'heart', tier: 2 },
   { code: 'sudden_clear', name: 'Funambule', desc: 'Aller au bout d\'une Mort subite', icon: 'skull', tier: 3 },
   { code: 'chrono_30', name: 'Contre la montre', desc: '30 bonnes réponses dans une partie Chrono', icon: 'stopwatch', tier: 2 },
@@ -737,6 +738,7 @@ function checkAchievements(u, game, ctx = {}) {
   if (game.bestStreak >= 10) c.push('streak_10');
   if (game.bestStreak >= 25) c.push('streak_25');
   if (game.fast >= 10) c.push('lightning');
+  if (game.worstMiss >= 5) c.push('miss_5');
   if (game.mode === 'classic' && ctx.completed && game.lives === game.maxLives) c.push('flawless');
   if (game.mode === 'classic' && ctx.completed && game.level === 3) c.push('expert');
   if (game.mode === 'sudden' && ctx.completed) c.push('sudden_clear');
@@ -849,7 +851,7 @@ function newGame(u, mode, { pool, script = null, queue = null, level = 0, mult =
     limit: queue ? queue.length + 12 : 0,
     lives: MODES[mode].lives,
     maxLives: MODES[mode].lives,
-    score: 0, streak: 0, bestStreak: 0, correct: 0, answered: 0, index: 0, fast: 0,
+    score: 0, streak: 0, bestStreak: 0, correct: 0, answered: 0, index: 0, fast: 0, missRun: 0, worstMiss: 0,
     mistakes: [],
     startedAt: now, touchedAt: now,
     deadline: mode === 'chrono' ? now + settings.chronoSeconds * 1000 : 0,
@@ -1040,6 +1042,10 @@ const DUEL_MAX_MS = 5 * 60e3;
 const ROOM_MAX = 20;
 const INVITE_MS = 30e3;
 
+/* Palier ouvert a un joueur selon les droits de ses groupes */
+const levelOpen = (perms, l) => l === 1 || (l === 2 && !!perms.level_2) || (l === 3 && !!perms.level_2 && !!perms.level_3);
+const maxLevelOf = u => [3, 2, 1].find(l => levelOpen(permsOf(u), l));
+
 function canDuel(a, b) {
   if (!a || !b || a.id === b.id || a.role === 'root' || b.role === 'root') return false;
   const pa = permsOf(a);
@@ -1058,6 +1064,7 @@ function roomView(room) {
   return {
     id: room.id,
     host: room.cards.get(room.hostId),
+    level: room.level,
     players: [...room.slots].map(([uid, state]) => ({ ...room.cards.get(uid), state })),
     expiresIn: Math.max(0, room.expires - Date.now()),
   };
@@ -1109,14 +1116,14 @@ function launchRoom(room) {
     return sendTo(room.hostId, 'duel-closed', { id: room.id, reason: 'empty' });
   }
   for (const u of players) leaveRooms(u.id, room.id);
-  startDuel(players);
+  startDuel(players, room.level);
 }
 
 /* ---- Partie */
 
-function startDuel(players) {
+function startDuel(players, level = 2) {
   for (const u of players) dropGamesOf(u.id);
-  let pool = q.ports.all().filter(p => p.level <= 2);
+  let pool = q.ports.all().filter(p => p.level <= level);
   if (pool.length < 4) pool = q.ports.all();
   const n = Math.min(settings.duelQuestions, pool.length);
   const script = makeScript(pool, n, cryptoRng);
@@ -1128,13 +1135,14 @@ function startDuel(players) {
     done: new Set(),
     out: new Set(),
     total: n,
+    level,
     startedAt: now,
     startsAt: now + 4200 + Math.min(players.length, 20) * 60,
     resolved: false,
   };
   const first = {};
   for (const u of players) {
-    const g = newGame(u, 'duel', { pool, script, level: 0, mult: 1, perms: permsOf(u) });
+    const g = newGame(u, 'duel', { pool, script, level, mult: LEVELS[level].mult, perms: permsOf(u) });
     g.duelId = duel.id;
     first[u.id] = buildQuestion(g);
     g.current.issuedAt = duel.startsAt;
@@ -1154,6 +1162,7 @@ function startDuel(players) {
       state: gameState(g),
       startsIn: duel.startsAt - Date.now(),
       total: n,
+      level,
     });
   }
 }
@@ -1237,6 +1246,7 @@ function resolveDuel(duel) {
     const payload = {
       duelId: duel.id,
       total: duel.total,
+      level: duel.level,
       size: rows.length,
       place: r.place,
       outcome: r.won ? 'win' : r.place === 1 && !r.forfeit ? 'tie' : 'loss',
@@ -1601,7 +1611,7 @@ const routes = {
     for (const id of onlineIds()) {
       if (id === u.id) continue;
       const o = q.userById.get(id);
-      if (o && canDuel(u, o)) players.push({ ...card(o), teams: shownTeams(o), busy: !!activeGameOf(o.id) });
+      if (o && canDuel(u, o)) players.push({ ...card(o), teams: shownTeams(o), busy: !!activeGameOf(o.id), maxLevel: maxLevelOf(o) });
     }
     players.sort((a, b) => a.busy - b.busy || a.username.localeCompare(b.username, 'fr'));
     return { allowed: true, players, max: ROOM_MAX - 1 };
@@ -1614,12 +1624,15 @@ const routes = {
     const names = [...new Set((Array.isArray(body.usernames) ? body.usernames : [body.username]).map(n => String(n || '').toLowerCase()))].filter(Boolean);
     if (!names.length) throw new HttpError(400, 'Choisis au moins un adversaire');
     if (names.length > ROOM_MAX - 1) throw new HttpError(400, `${ROOM_MAX} joueurs au maximum dans une salle`);
+    const level = [1, 2, 3].includes(Number(body.level)) ? Number(body.level) : 2;
+    if (!levelOpen(permsOf(u), level)) throw new HttpError(403, 'Ce palier ne t\'est pas ouvert');
     const online = onlineIds();
     const targets = names.map(n => {
       const t = userOr404(n);
       if (!canDuel(u, t)) throw new HttpError(403, `Tu ne peux pas défier ${t.username}`);
       if (!online.has(t.id)) throw new HttpError(409, `${t.username} n'est plus en ligne`);
       if (activeGameOf(t.id)) throw new HttpError(409, `${t.username} est en pleine partie`);
+      if (!levelOpen(permsOf(t), level)) throw new HttpError(403, `Le palier ${LEVELS[level].name} n'est pas ouvert à ${t.username}`);
       return t;
     });
     leaveRooms(u.id);
@@ -1628,6 +1641,7 @@ const routes = {
       hostId: u.id,
       slots: new Map(targets.map(t => [t.id, 'pending'])),
       cards: new Map([u, ...targets].map(x => [x.id, card(x)])),
+      level,
       expires: Date.now() + INVITE_MS,
     };
     rooms.set(room.id, room);
@@ -1667,6 +1681,7 @@ const routes = {
     if (accept) {
       const host = q.userById.get(room.hostId);
       if (!host || !canDuel(host, u)) throw new HttpError(403, 'Ce duel n\'est plus possible');
+      if (!levelOpen(permsOf(u), room.level)) throw new HttpError(403, `Le palier ${LEVELS[room.level].name} ne t'est pas ouvert`);
       if (!onlineIds().has(host.id)) throw new HttpError(409, `${host.username} n'est plus en ligne`);
       leaveRooms(u.id, room.id);
     }
@@ -1879,7 +1894,7 @@ const routes = {
       opts = { pool: all, queue: shuffle(picked), level: 0, mult: 1, perms };
     } else {
       const level = [1, 2, 3].includes(Number(body.level)) ? Number(body.level) : 1;
-      if ((level >= 2 && !perms.level_2) || (level === 3 && !perms.level_3)) throw new HttpError(403, 'Ce palier ne t\'est pas ouvert');
+      if (!levelOpen(perms, level)) throw new HttpError(403, 'Ce palier ne t\'est pas ouvert');
       const pool = all.filter(p => p.level <= level);
       if (pool.length < 4) throw new HttpError(400, 'Pas assez de ports dans ce palier');
       opts = { pool, level, mult: LEVELS[level].mult, perms };
@@ -1957,8 +1972,11 @@ const routes = {
       game.correct += 1;
       game.streak += 1;
       game.bestStreak = Math.max(game.bestStreak, game.streak);
+      game.missRun = 0;
     } else {
       game.streak = 0;
+      game.missRun += 1;
+      game.worstMiss = Math.max(game.worstMiss, game.missRun);
       game.mistakes.push({ port: c.target.port, label: c.target.label, protocol: c.target.protocol, info: c.target.info || '', given, kind: c.kind });
       if (game.mode === 'chrono') game.deadline -= game.penalty;
       else if (game.maxLives > 0) game.lives -= 1;

@@ -154,6 +154,7 @@ const GLYPHS = {
   layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5M3 16.5l9 5 9-5"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
   shield: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
+  slump: '<path d="M3 5.5l6 6.5 4-4 8 8.5"/><path d="M15 16.5h6v-6"/>',
 };
 function glyph(name, cls = '') {
   const body = GLYPHS[name] || window.AVATARS[name] || GLYPHS.star;

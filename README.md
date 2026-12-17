@@ -15,8 +15,8 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 - Défi du jour : la même série de questions pour tout le monde, une seule tentative par jour, classement du jour, de la semaine et série de jours consécutifs.
 - Chaque erreur est expliquée : le bon port, son protocole et à quoi il sert, en une ou deux phrases. Le bilan de fin de partie reprend toutes les erreurs avec leur explication.
 - Révision ciblée : les ports ratés ou jamais vus reviennent en priorité, une erreur remet le port un peu plus loin dans la série.
-- Duels en direct de 2 à 20 joueurs : on coche un ou plusieurs joueurs connectés, chacun accepte ou refuse, la partie démarre dès que tout le monde a répondu (ou quand l'hôte la lance). Mêmes questions au même moment, classement en direct pendant la partie, podium à la fin. Un abandon classe le joueur dernier.
-- Succès : 19 badges bronze, argent et or à débloquer.
+- Duels en direct de 2 à 20 joueurs : on coche un ou plusieurs joueurs connectés, chacun accepte ou refuse, la partie démarre dès que tout le monde a répondu (ou quand l'hôte la lance). L'hôte choisit le palier du duel (Débutant, Confirmé ou Expert, avec le multiplicateur de points du palier), parmi ceux ouverts à tous les joueurs invités. Mêmes questions au même moment, classement en direct pendant la partie, podium à la fin. Un abandon classe le joueur dernier.
+- Succès : 20 badges bronze, argent et or à débloquer.
 - Progression port par port : taux de réussite, série en cours, ports maîtrisés, en cours, à revoir ou jamais vus.
 - Classement par mode sur 7 jours ou depuis toujours, général ou limité à l'un de ses groupes.
 - Profil des joueurs : records, duels, défis et succès.

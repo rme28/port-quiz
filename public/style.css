@@ -1196,3 +1196,9 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
   .review li { grid-template-columns: 52px 1fr; row-gap: 6px; }
   .review li small { grid-column: 2; text-align: left; max-width: none; padding-top: 0; }
 }
+
+/* ---------- Palier des duels ---------- */
+.duel-levels { margin: 0 0 14px; }
+.duel-lvl { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 2px 0 10px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.room-host h2 .lvl-tag { margin-left: 6px; vertical-align: 3px; }
+.duel-levels .level-switch { background: var(--bg); }

@@ -37,10 +37,10 @@ const Duel = {
     }, 250);
   },
 
-  async challenge(usernames) {
+  async challenge(usernames, level = duelUi.level) {
     const list = [].concat(usernames);
     try {
-      const view = await api('POST', '/api/duel/invite', { usernames: list });
+      const view = await api('POST', '/api/duel/invite', { usernames: list, level });
       this.hosting = true;
       this.room = view;
       this.roomModal();
@@ -61,6 +61,7 @@ const Duel = {
           </div>
           <h2>Défi envoyé</h2>
           <p>En attente de la réponse de <b>${esc(r.players[0].username)}</b></p>
+          ${duelLevelTag(r.level, true)}
           <div class="call-timer"><i data-ctimer></i></div>
           <button class="btn soft block" data-cancel>Annuler le défi</button>
         </div>`
@@ -68,7 +69,7 @@ const Duel = {
           <div class="room-host">
             <span class="call-ring">${avatar(r.host, 64)}</span>
             <div>
-              <h2>${this.hosting ? 'Salle de duel' : `Salle de ${esc(r.host.username)}`}</h2>
+              <h2>${this.hosting ? 'Salle de duel' : `Salle de ${esc(r.host.username)}`} ${duelLevelTag(r.level)}</h2>
               <p data-room-sub></p>
             </div>
           </div>
@@ -169,6 +170,7 @@ const Duel = {
         <div class="call-faces single"><span class="call-ring big">${avatar(d.from, 96)}</span></div>
         <h2>${esc(d.from.username)} ${many ? 'lance un duel' : 'te défie !'}</h2>
         ${many ? `<div class="invite-stack">${avatarStack(others, 7)}<span>${plural(d.players.length + 1, 'joueur')} dans la salle</span></div>` : ''}
+        ${duelLevelTag(d.level, true)}
         <p>${d.teams?.length ? `${esc(d.teams.map(t => t.name).join(', '))}. ` : ''}Mêmes questions au même moment, le meilleur score l'emporte.</p>
         <div class="call-timer"><i data-ctimer></i></div>
         <div class="modal-actions spread">
@@ -222,7 +224,7 @@ const Duel = {
     const bg = $('.modal-bg');
     if (bg) { bg.onClosed = null; closeModal(); }
     clearTimers();
-    setupGame({ id: d.gameId, mode: 'duel', level: 0, q: d.question, state: d.state });
+    setupGame({ id: d.gameId, mode: 'duel', level: d.level || 0, q: d.question, state: d.state });
     const G = S.game;
     const others = d.players.filter(p => p.username !== S.user.username);
     G.duel = {
@@ -232,6 +234,7 @@ const Duel = {
       opponent: others[0],
       multi: others.length > 1,
       total: d.total,
+      level: d.level || 2,
       live: {},
     };
     this.intro(G, d.startsIn);
@@ -254,7 +257,7 @@ const Duel = {
         <div class="vs-side left">${avatar(S.user, 128)}<b>${esc(S.user.username)}</b></div>
         <div class="vs-mid"><span class="vs-text">VS</span><div class="vs-count" data-count></div></div>
         ${right}
-        <p class="vs-rules">${G.duel.total} questions, les mêmes pour ${G.duel.multi ? `les ${G.duel.players.length} joueurs` : 'vous deux'}. Vitesse et séries comptent.</p>
+        <p class="vs-rules">${G.duel.total} questions en palier ${LEVEL_NAMES[G.duel.level]}, les mêmes pour ${G.duel.multi ? `les ${G.duel.players.length} joueurs` : 'vous deux'}. Vitesse et séries comptent.</p>
       </div>`, () => {
       let last = null;
       const tick = () => {
@@ -569,7 +572,7 @@ const Duel = {
       if (win) setTimeout(confetti, 900);
       $('[data-menu]', root).addEventListener('click', showLobby);
       $('[data-others]', root).addEventListener('click', () => showDuelLobby());
-      $('[data-rematch]', root).addEventListener('click', () => this.challenge(others.map(o => o.username)));
+      $('[data-rematch]', root).addEventListener('click', () => this.challenge(others.map(o => o.username), p.level || duelUi.level));
       keyHandler = e => { if (e.key === 'Escape') showLobby(); };
       refreshMe().catch(() => {});
     });
@@ -586,10 +589,21 @@ function avatarStack(list, max) {
 /* Choix des adversaires                                                */
 /* =================================================================== */
 
-const duelUi = { sel: new Set() };
+const duelUi = { sel: new Set(), level: Number(localStorage.getItem('pq_duel_level')) || 2 };
+
+/* Badge du palier d'un duel, avec le multiplicateur de points */
+function duelLevelTag(l, block = false) {
+  if (!l) return '';
+  const tag = `<span class="lvl-tag l${l}">${LEVEL_NAMES[l]} ${multText(LEVEL_MULT[l])}</span>`;
+  return block ? `<div class="duel-lvl">Palier ${tag}</div>` : tag;
+}
+
+/* Un joueur est selectionnable s'il est libre et que le palier choisi lui est ouvert */
+const pickable = p => !p.busy && (p.maxLevel || 3) >= duelUi.level;
 
 async function showDuelLobby() {
   if (S.guest || !S.perms.duel) return showLobby();
+  if (!levelAllowed(duelUi.level)) duelUi.level = [2, 1].find(levelAllowed);
   history.replaceState(null, '', '#/duel');
   mount('duel', `
   ${topbar()}
@@ -611,6 +625,16 @@ async function showDuelLobby() {
           <h2>Joueurs connectés</h2>
           <span class="live-pill"><span class="live-dot on"></span>En direct</span>
         </div>
+        <div class="levels duel-levels">
+          <span class="levels-label">${glyph('layers')}Palier</span>
+          <div class="level-switch" data-dlevels style="--i:${duelUi.level - 1}">
+            <i class="level-thumb"></i>
+            ${[1, 2, 3].map(l => `
+              <button data-dlevel="${l}" ${levelAllowed(l) ? '' : 'disabled'} class="${l === duelUi.level ? 'on' : ''}" title="${esc(S.meta?.levels?.[l]?.desc || '')}">
+                <b>${levelAllowed(l) ? '' : ICONS.lock}${LEVEL_NAMES[l]}</b><small>${multText(LEVEL_MULT[l])}</small>
+              </button>`).join('')}
+          </div>
+        </div>
         <div class="duel-players" data-dplayers><div class="empty">Recherche des joueurs connectés</div></div>
         <div class="pick-bar" data-pickbar></div>
       </section>
@@ -618,6 +642,16 @@ async function showDuelLobby() {
   </main>`, root => {
     bindTopbar(root);
     $('[data-back]', root).addEventListener('click', showLobby);
+    $$('[data-dlevel]', root).forEach(b => b.addEventListener('click', () => {
+      const l = Number(b.dataset.dlevel);
+      if (!levelAllowed(l) || l === duelUi.level) return;
+      duelUi.level = l;
+      localStorage.setItem('pq_duel_level', String(l));
+      $('[data-dlevels]', root).style.setProperty('--i', l - 1);
+      $$('[data-dlevel]', root).forEach(x => x.classList.toggle('on', x === b));
+      Sound.tap();
+      drawDuelPlayers();
+    }));
     keyHandler = e => { if (e.key === 'Escape') showLobby(); };
     Duel.presence();
   });
@@ -628,16 +662,18 @@ function drawDuelPlayers() {
   if (!box) return;
   const list = S.duelPlayers || [];
   const max = S.duelMax || 19;
-  const free = new Set(list.filter(p => !p.busy).map(p => p.username));
+  const free = new Set(list.filter(pickable).map(p => p.username));
   for (const n of [...duelUi.sel]) if (!free.has(n)) duelUi.sel.delete(n);
   const known = box.dataset.drawn === '1';
   box.dataset.drawn = '1';
   box.innerHTML = list.length ? list.map((p, i) => {
     const on = duelUi.sel.has(p.username);
+    const ok = pickable(p);
+    const state = p.busy ? 'En pleine partie' : ok ? 'Disponible' : `Palier ${LEVEL_NAMES[duelUi.level]} fermé`;
     return `
-    <button type="button" class="dplayer pick${p.busy ? ' busy' : ''}${on ? ' on' : ''}" data-pick="${esc(p.username)}" ${p.busy ? 'disabled' : ''} aria-pressed="${on}" style="${known ? 'animation:none' : `animation-delay:${i * 40}ms`}">
+    <button type="button" class="dplayer pick${ok ? '' : ' busy'}${on ? ' on' : ''}" data-pick="${esc(p.username)}" ${ok ? '' : 'disabled'} aria-pressed="${on}" style="${known ? 'animation:none' : `animation-delay:${i * 40}ms`}">
       ${avatar(p, 44)}
-      <span class="who"><b>${esc(p.username)}</b><small>${p.busy ? 'En pleine partie' : 'Disponible'}${p.teams?.length ? `, ${esc(p.teams.map(t => t.name).join(', '))}` : ''}</small></span>
+      <span class="who"><b>${esc(p.username)}</b><small>${state}${p.teams?.length ? `, ${esc(p.teams.map(t => t.name).join(', '))}` : ''}</small></span>
       <span class="pick-box">${ICONS.tick}</span>
     </button>`;
   }).join('')
@@ -658,7 +694,7 @@ function drawPickBar() {
   const bar = $('[data-pickbar]');
   if (!bar) return;
   const list = S.duelPlayers || [];
-  const free = list.filter(p => !p.busy);
+  const free = list.filter(pickable);
   const max = S.duelMax || 19;
   const picked = list.filter(p => duelUi.sel.has(p.username));
   bar.hidden = !free.length;
