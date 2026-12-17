@@ -239,6 +239,15 @@ const Duel = {
     }
     try {
       const r = await api('POST', '/api/duel/respond', { id: inv.id, accept: true });
+      /* Le joueur etait en partie solo : il l'abandonne pour rejoindre la salle */
+      const G = S.game;
+      if (G && G.mode !== 'duel') {
+        clearTimers();
+        hideSheet();
+        S.game = null;
+        api('POST', '/api/game/quit', { gameId: G.id }).catch(() => {});
+        showLobby();
+      }
       if (r.id && S.view !== 'duel-intro') {
         this.hosting = false;
         this.room = r;
@@ -274,8 +283,9 @@ const Duel = {
       el.setAttribute('aria-live', 'polite');
       document.body.append(el);
     }
-    const busy = S.game && S.game.mode !== 'duel'
-      ? '<p class="dd-warn">Ta partie en cours s\'arrêtera au lancement du duel.</p>' : '';
+    const solo = S.game && S.game.mode !== 'duel' ? S.game : null;
+    const busy = solo
+      ? `<p class="dd-warn">${solo.mode === 'daily' ? 'Accepter arrête ton défi du jour, enregistré tel quel.' : 'Accepter abandonne ta partie en cours.'}</p>` : '';
     if (inv) {
       const others = inv.players.filter(p => p.username !== S.user.username);
       el.dataset.mode = 'invite';
@@ -284,7 +294,7 @@ const Duel = {
           <span class="call-ring">${avatar(inv.from, 46)}</span>
           <div class="dd-title">
             <b>${esc(inv.from.username)} ${others.length ? 'lance un duel' : 'te défie !'}</b>
-            <small>${others.length ? `${plural(inv.players.length + 1, 'joueur')}, ` : ''}palier ${LEVEL_NAMES[inv.level] || 'Confirmé'} ${multText(LEVEL_MULT[inv.level] || 1.5)}</small>
+            <small>${others.length ? `${plural(inv.players.length + 1, 'joueur')}, palier` : 'Palier'} ${LEVEL_NAMES[inv.level] || 'Confirmé'} ${multText(LEVEL_MULT[inv.level] || 1.5)}</small>
           </div>
         </div>
         ${others.length ? `<div class="dd-stack">${avatarStack(others, 7)}</div>` : ''}
@@ -292,7 +302,7 @@ const Duel = {
         <div class="call-timer"><i data-ctimer></i></div>
         <div class="dd-acts">
           <button class="btn soft small" data-dd-no>Refuser</button>
-          <button class="btn green small" data-dd-yes>${glyph('swords')} Accepter</button>
+          <button class="btn green small" data-dd-yes>${glyph('swords')} ${solo ? 'Accepter et quitter' : 'Accepter'}</button>
         </div>`;
       $('[data-dd-no]', el).addEventListener('click', () => this.answer(false));
       $('[data-dd-yes]', el).addEventListener('click', e => { e.currentTarget.disabled = true; this.answer(true); });
@@ -720,7 +730,7 @@ function duelLevelTag(l, block = false) {
 }
 
 /* Un joueur est selectionnable s'il est libre et que le palier choisi lui est ouvert */
-const pickable = p => !p.busy && (p.maxLevel || 3) >= duelUi.level;
+const pickable = p => (p.status ? p.status !== 'duel' : !p.busy) && (p.maxLevel || 3) >= duelUi.level;
 
 async function showDuelLobby() {
   if (S.guest || !S.perms.duel) return showLobby();
@@ -790,7 +800,9 @@ function drawDuelPlayers() {
   box.innerHTML = list.length ? list.map((p, i) => {
     const on = duelUi.sel.has(p.username);
     const ok = pickable(p);
-    const state = p.busy ? 'En pleine partie' : ok ? 'Disponible' : `Palier ${LEVEL_NAMES[duelUi.level]} fermé`;
+    const state = p.busy ? 'En plein duel'
+      : !ok ? `Palier ${LEVEL_NAMES[duelUi.level]} fermé`
+      : p.status === 'playing' ? 'En partie, peut quand même accepter' : 'Disponible';
     return `
     <button type="button" class="dplayer pick${ok ? '' : ' busy'}${on ? ' on' : ''}" data-pick="${esc(p.username)}" ${ok ? '' : 'disabled'} aria-pressed="${on}" style="${known ? 'animation:none' : `animation-delay:${i * 40}ms`}">
       ${avatar(p, 44)}

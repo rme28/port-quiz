@@ -1237,3 +1237,8 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 @media (hover: hover) and (pointer: fine) { .key-hint { display: inline-block; } }
 .timer.paused { opacity: .55; animation: pausedBlink 1.6s ease-in-out infinite; }
 @keyframes pausedBlink { 50% { opacity: .3; } }
+
+/* En pleine partie sur mobile, la carte d'invitation passe en haut pour ne pas cacher les réponses */
+@media (max-width: 680px) {
+  body[data-view="game"] .duel-dock { top: 12px; bottom: auto; }
+}

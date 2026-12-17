@@ -407,6 +407,7 @@ function mount(view, html, after) {
   keyHandler = null;
   hideSheet();
   S.view = view;
+  document.body.dataset.view = view;
   const swap = () => {
     app.innerHTML = `<div class="screen">${html}</div>`;
     window.scrollTo(0, 0);
@@ -1156,6 +1157,12 @@ async function startGame(mode) {
   setupGame({ id: r.gameId, mode, level: r.level, q: r.question, state: r.state });
   renderGame();
 }
+
+/* Signe de vie de la partie en cours, pour que les autres joueurs voient un statut exact */
+setInterval(() => {
+  const G = S.game;
+  if (G && G.id && !S.guest) api('POST', '/api/game/ping', { gameId: G.id }).catch(() => {});
+}, 20000);
 
 function setupGame(o) {
   S.game = {

@@ -1039,6 +1039,16 @@ function activeGameOf(userId) {
   return null;
 }
 
+/* Une partie compte comme "en cours" seulement si la page de jeu donne signe de vie.
+   Un onglet ferme ou recharge en pleine partie laisse sinon un joueur bloque "en partie". */
+const LIVE_MS = 75e3;
+function playStatus(userId) {
+  const g = activeGameOf(userId);
+  if (!g) return 'free';
+  if (g.mode === 'duel' && duelsLive.has(g.duelId) && Date.now() - g.touchedAt < 6 * 60e3) return 'duel';
+  return Date.now() - g.touchedAt < LIVE_MS ? 'playing' : 'free';
+}
+
 /* ------------------------------------------------------------------ */
 /* Duels en direct                                                     */
 /* ------------------------------------------------------------------ */
@@ -1644,7 +1654,9 @@ const routes = {
     for (const id of onlineIds()) {
       if (id === u.id) continue;
       const o = q.userById.get(id);
-      if (o && canDuel(u, o)) players.push({ ...card(o), teams: shownTeams(o), busy: !!activeGameOf(o.id), maxLevel: maxLevelOf(o) });
+      if (!o || !canDuel(u, o)) continue;
+      const status = playStatus(o.id);
+      players.push({ ...card(o), teams: shownTeams(o), status, busy: status === 'duel', maxLevel: maxLevelOf(o) });
     }
     players.sort((a, b) => a.busy - b.busy || a.username.localeCompare(b.username, 'fr'));
     return { allowed: true, players, max: ROOM_MAX - 1 };
@@ -1664,7 +1676,7 @@ const routes = {
       const t = userOr404(n);
       if (!canDuel(u, t)) throw new HttpError(403, `Tu ne peux pas défier ${t.username}`);
       if (!online.has(t.id)) throw new HttpError(409, `${t.username} n'est plus en ligne`);
-      if (activeGameOf(t.id)) throw new HttpError(409, `${t.username} est en pleine partie`);
+      if (playStatus(t.id) === 'duel') throw new HttpError(409, `${t.username} est en plein duel`);
       if (!levelOpen(permsOf(t), level)) throw new HttpError(403, `Le palier ${LEVELS[level].name} n'est pas ouvert à ${t.username}`);
       return t;
     });
@@ -1695,7 +1707,7 @@ const routes = {
     for (const [uid, state] of room.slots) {
       if (state === 'in' || state === 'pending') continue;
       const t = q.userById.get(uid);
-      if (!t || !online.has(uid) || activeGameOf(uid) || !canDuel(u, t) || !levelOpen(permsOf(t), room.level)) continue;
+      if (!t || !online.has(uid) || playStatus(uid) === 'duel' || !canDuel(u, t) || !levelOpen(permsOf(t), room.level)) continue;
       room.slots.set(uid, 'pending');
       again.push(uid);
     }
@@ -2095,6 +2107,14 @@ const routes = {
     const game = ownGame(req, gameId);
     if (game.mode !== 'chrono' || game.paused || Date.now() < game.deadline - 1500) throw new HttpError(400, 'La partie n\'est pas terminée');
     return { finished: true, result: finishGame(game) };
+  },
+
+  /* Signe de vie de la page de jeu, toutes les 20 secondes */
+  'POST /api/game/ping': async (req) => {
+    const { gameId } = await readJson(req);
+    const game = ownGame(req, gameId);
+    game.touchedAt = Date.now();
+    return { ok: true };
   },
 
   'POST /api/game/quit': async (req) => {
