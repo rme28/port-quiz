@@ -776,7 +776,7 @@ function drawProgressGrid(ports) {
     .filter(p => (progUi.filter === 'all' || p.status === progUi.filter) && (!f || String(p.port).includes(f) || p.label.toLowerCase().includes(f)))
     .sort((a, b) => order[a.status] - order[b.status] || a.port - b.port);
   grid.innerHTML = rows.length ? rows.map((p, i) => `
-    <div class="ptile s-${p.status}" style="animation-delay:${Math.min(i, 30) * 18}ms" title="${esc(STATUS[p.status].one)}">
+    <div class="ptile s-${p.status}" style="animation-delay:${Math.min(i, 30) * 18}ms" title="${esc(STATUS[p.status].one + (p.info ? `. ${p.info}` : ''))}">
       <div class="ptile-top"><b>${p.port}</b>${levelBadge(p.level)}</div>
       <span class="ptile-label">${esc(p.label)}</span>
       <div class="ptile-foot">

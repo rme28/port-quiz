@@ -13,6 +13,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 - Trois types de questions : retrouver le numéro d'un port, retrouver le service d'un port, retrouver le protocole (TCP, UDP ou les deux).
 - Points bonus selon la rapidité, multiplicateur de série jusqu'à x3, aide qui divise les points par deux.
 - Défi du jour : la même série de questions pour tout le monde, une seule tentative par jour, classement du jour, de la semaine et série de jours consécutifs.
+- Chaque erreur est expliquée : le bon port, son protocole et à quoi il sert, en une ou deux phrases. Le bilan de fin de partie reprend toutes les erreurs avec leur explication.
 - Révision ciblée : les ports ratés ou jamais vus reviennent en priorité, une erreur remet le port un peu plus loin dans la série.
 - Duels en direct de 2 à 20 joueurs : on coche un ou plusieurs joueurs connectés, chacun accepte ou refuse, la partie démarre dès que tout le monde a répondu (ou quand l'hôte la lance). Mêmes questions au même moment, classement en direct pendant la partie, podium à la fin. Un abandon classe le joueur dernier.
 - Succès : 19 badges bronze, argent et or à débloquer.
@@ -78,5 +79,5 @@ Le point de contrôle de santé est `/healthz`.
 
 ## Données
 
-La liste de ports initiale, avec le palier de chaque port, est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.
+La liste de ports initiale, avec le palier et l'explication de chaque port, est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.
 Une copie du dossier `DATA_DIR` suffit pour sauvegarder comptes, groupes, scores, progression et ports.

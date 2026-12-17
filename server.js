@@ -121,6 +121,12 @@ if (!columns('ports').includes('level')) {
     for (const p of SEED) { set.run(p.level, p.port); add.run(p.port, p.label, p.protocol, p.level); }
   }
 }
+/* Explication courte de chaque port, montree apres une erreur */
+if (!columns('ports').includes('info')) {
+  db.exec("ALTER TABLE ports ADD COLUMN info TEXT NOT NULL DEFAULT ''");
+  const set = db.prepare('UPDATE ports SET info = ? WHERE port = ?');
+  for (const p of SEED) set.run(p.info || '', p.port);
+}
 if (!columns('scores').includes('level')) db.exec('ALTER TABLE scores ADD COLUMN level INTEGER NOT NULL DEFAULT 1');
 if (!columns('scores').includes('day')) db.exec('ALTER TABLE scores ADD COLUMN day TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS scores_day ON scores(mode, day)');
@@ -163,8 +169,8 @@ if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '
 
 function seedPorts() {
   db.exec('DELETE FROM ports');
-  const ins = db.prepare('INSERT INTO ports (port, label, protocol, level) VALUES (?, ?, ?, ?)');
-  for (const p of SEED) ins.run(p.port, p.label, p.protocol, p.level);
+  const ins = db.prepare('INSERT INTO ports (port, label, protocol, level, info) VALUES (?, ?, ?, ?, ?)');
+  for (const p of SEED) ins.run(p.port, p.label, p.protocol, p.level, p.info || '');
 }
 if (db.prepare('SELECT COUNT(*) n FROM ports').get().n === 0) seedPorts();
 
@@ -202,10 +208,10 @@ const q = {
   updateTeam2: db.prepare('UPDATE teams SET name = ?, color = ?, perms = ? WHERE id = ?'),
   deleteTeam: db.prepare('DELETE FROM teams WHERE id = ?'),
 
-  ports: db.prepare('SELECT port, label, protocol, level FROM ports ORDER BY port'),
-  portGet: db.prepare('SELECT port, label, protocol, level FROM ports WHERE port = ?'),
-  portInsert: db.prepare('INSERT INTO ports (port, label, protocol, level) VALUES (?, ?, ?, ?)'),
-  portUpdate: db.prepare('UPDATE ports SET port = ?, label = ?, protocol = ?, level = ? WHERE port = ?'),
+  ports: db.prepare('SELECT port, label, protocol, level, info FROM ports ORDER BY port'),
+  portGet: db.prepare('SELECT port, label, protocol, level, info FROM ports WHERE port = ?'),
+  portInsert: db.prepare('INSERT INTO ports (port, label, protocol, level, info) VALUES (?, ?, ?, ?, ?)'),
+  portUpdate: db.prepare('UPDATE ports SET port = ?, label = ?, protocol = ?, level = ?, info = ? WHERE port = ?'),
   portDelete: db.prepare('DELETE FROM ports WHERE port = ?'),
   portStatsRenumber: db.prepare('UPDATE OR IGNORE port_stats SET port = ? WHERE port = ?'),
 
@@ -1323,11 +1329,13 @@ function validPort(body) {
   const label = String(body.label || '').trim();
   const protocol = String(body.protocol || '');
   const level = Number(body.level ?? 2);
+  const info = String(body.info || '').trim().replace(/\s+/g, ' ');
   if (!Number.isInteger(p) || p < 1 || p > 65535) throw new HttpError(400, 'Le port doit être compris entre 1 et 65535');
   if (!label || label.length > 120) throw new HttpError(400, 'Le nom du service est vide ou trop long');
   if (!PROTOCOLS.includes(protocol)) throw new HttpError(400, 'Protocole inconnu');
   if (![1, 2, 3].includes(level)) throw new HttpError(400, 'Palier inconnu');
-  return { port: p, label, protocol, level };
+  if (info.length > 300) throw new HttpError(400, 'L\'explication est trop longue (300 caractères au plus)');
+  return { port: p, label, protocol, level, info };
 }
 
 function userOr404(name) {
@@ -1485,7 +1493,7 @@ const routes = {
     const u = requirePerm(req, 'ports_edit', 'Modification des ports non autorisée');
     const p = validPort(await readJson(req));
     if (q.portGet.get(p.port)) throw new HttpError(409, `Le port ${p.port} existe déjà`);
-    q.portInsert.run(p.port, p.label, p.protocol, p.level);
+    q.portInsert.run(p.port, p.label, p.protocol, p.level, p.info);
     broadcast('ports', { by: u.username, action: 'add', port: p.port, label: p.label });
     return { ports: q.ports.all() };
   },
@@ -1497,7 +1505,7 @@ const routes = {
     if (!q.portGet.get(previous)) throw new HttpError(404, 'Port introuvable');
     const p = validPort(body);
     if (p.port !== previous && q.portGet.get(p.port)) throw new HttpError(409, `Le port ${p.port} existe déjà`);
-    q.portUpdate.run(p.port, p.label, p.protocol, p.level, previous);
+    q.portUpdate.run(p.port, p.label, p.protocol, p.level, p.info, previous);
     if (p.port !== previous) q.portStatsRenumber.run(p.port, previous);
     broadcast('ports', { by: u.username, action: 'edit', port: p.port, label: p.label });
     return { ports: q.ports.all() };
@@ -1923,19 +1931,20 @@ const routes = {
     if (c.kind === 'type') {
       given = String(answer ?? '').trim();
       ok = /^\d{1,5}$/.test(given) && Number(given) === c.target.port;
-      expected = { port: c.target.port, protocol: c.target.protocol };
+      expected = { port: c.target.port, label: c.target.label, protocol: c.target.protocol };
     } else if (c.kind === 'pick') {
       const idx = Number(answer);
       given = c.options[idx] ? c.options[idx].label : '';
       ok = !!c.options[idx] && c.options[idx].port === c.target.port;
-      expected = { index: c.options.findIndex(o => o.port === c.target.port), label: c.target.label, protocol: c.target.protocol };
+      expected = { index: c.options.findIndex(o => o.port === c.target.port), port: c.target.port, label: c.target.label, protocol: c.target.protocol };
     } else {
       const idx = Number(answer);
       given = PROTO_CHOICES[idx] || '';
       ok = given === c.target.protocol;
-      expected = { index: PROTO_CHOICES.indexOf(c.target.protocol), protocol: c.target.protocol };
+      expected = { index: PROTO_CHOICES.indexOf(c.target.protocol), port: c.target.port, label: c.target.label, protocol: c.target.protocol };
     }
 
+    expected.info = c.target.info || '';
     game.answered += 1;
     game.pending = false;
     let gained = 0;
@@ -1950,7 +1959,7 @@ const routes = {
       game.bestStreak = Math.max(game.bestStreak, game.streak);
     } else {
       game.streak = 0;
-      game.mistakes.push({ port: c.target.port, label: c.target.label, protocol: c.target.protocol, given, kind: c.kind });
+      game.mistakes.push({ port: c.target.port, label: c.target.label, protocol: c.target.protocol, info: c.target.info || '', given, kind: c.kind });
       if (game.mode === 'chrono') game.deadline -= game.penalty;
       else if (game.maxLives > 0) game.lives -= 1;
       /* En revision, un port rate revient quelques questions plus tard */

@@ -1169,3 +1169,30 @@ div.perm { cursor: default; }
 .row-teams { display: flex; gap: 4px; margin-top: 4px; overflow: hidden; }
 .row-teams .gchip { font-size: 11px; padding: 1px 7px 1px 5px; max-width: 120px; }
 .dplayer .who small { white-space: normal; }
+
+/* ---------- Explications apres une erreur ---------- */
+.why { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,.24); border-left: 3px solid #ff7b80; animation: rowIn .35s var(--ease) .12s both; }
+.why-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.sheet .why-head b { display: inline; font-size: 20px; color: #fff; }
+.sheet .why-head > span:not(.proto) { color: #fff; font-weight: 700; }
+.why p { margin: 6px 0 0; color: #f0d6d7; font-size: 15px; line-height: 1.45; max-width: 62ch; }
+.review h2 span { font-size: 14px; font-weight: 600; color: var(--muted); margin-left: 8px; }
+.review li { align-items: start; animation: rowIn .3s var(--ease) both; }
+.review li > b { line-height: 1.1; }
+.review li small { padding-top: 3px; }
+.rv-main { min-width: 0; }
+.rv-label { font-weight: 700; }
+.rv-main p { margin: 5px 0 0; color: var(--muted); font-size: 14.5px; line-height: 1.45; }
+.port-row .pl small { display: block; margin-top: 3px; color: var(--muted); font-size: 13.5px; line-height: 1.4; }
+textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height: 1.45; }
+.field label small { font-weight: 500; margin-left: 6px; }
+@media (max-width: 680px) {
+  .why p { font-size: 14px; }
+  .sheet-in { align-items: flex-start; gap: 14px; padding: 18px 18px 22px; }
+  .sheet-icon { width: 40px; height: 40px; }
+  .sheet-icon svg { width: 22px; height: 22px; }
+  .sheet-text b { font-size: 20px; }
+  .why { padding: 10px 12px; }
+  .review li { grid-template-columns: 52px 1fr; row-gap: 6px; }
+  .review li small { grid-column: 2; text-align: left; max-width: none; padding-top: 0; }
+}

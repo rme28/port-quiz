@@ -1369,13 +1369,23 @@ async function askHint() {
 
 const CHEERS = ['Bien joué !', 'Exact !', 'Parfait !', 'Bonne réponse !', 'Impeccable !'];
 
-function showSheet(kind, title, text, button) {
+/* Carte "pourquoi" : le bon port, son protocole et a quoi il sert */
+function whyCard(p) {
+  if (!p || p.port == null) return '';
+  return `
+    <div class="why">
+      <div class="why-head"><b>${p.port}</b><span>${esc(p.label || '')}</span>${protoBadges(p.protocol)}</div>
+      ${p.info ? `<p>${esc(p.info)}</p>` : ''}
+    </div>`;
+}
+
+function showSheet(kind, title, text, button, extra = '') {
   const sh = $('#sheet');
   sh.className = `sheet ${kind}`;
   sh.innerHTML = `
     <div class="sheet-in">
       <div class="sheet-icon">${kind === 'good' ? ICONS.check : ICONS.cross}</div>
-      <div class="sheet-text"><b>${esc(title)}</b><span>${esc(text)}</span></div>
+      <div class="sheet-text"><b>${esc(title)}</b><span>${esc(text)}</span>${extra}</div>
       ${button ? `<button class="btn ${kind === 'good' ? 'green' : 'danger'}" data-continue>${esc(button)}</button>` : ''}
     </div>`;
   void sh.offsetWidth;
@@ -1441,7 +1451,7 @@ async function submitAnswer(answer) {
     let more = '';
     if (r.penaltyMs) more = ` ${r.penaltyMs / 1000} secondes perdues.`;
     if (r.requeued && !r.finished) more = ' Ce port reviendra un peu plus tard.';
-    showSheet('bad', 'Raté', answerText + more, r.finished ? finishLabel : 'Continuer');
+    showSheet('bad', 'Raté', answerText + more, r.finished ? finishLabel : 'Continuer', whyCard(r.expected));
   }
 
   G.state = r.state;
@@ -1550,13 +1560,17 @@ function unlockBlock(list) {
 }
 
 function mistakesBlock(mistakes) {
-  const items = (mistakes || []).map(m => `
-    <li>
+  const list = mistakes || [];
+  const items = list.map((m, i) => `
+    <li style="animation-delay:${Math.min(i, 12) * 60}ms">
       <b>${m.port}</b>
-      <span>${esc(m.label)} ${protoBadges(m.protocol)}</span>
+      <div class="rv-main">
+        <span class="rv-label">${esc(m.label)} ${protoBadges(m.protocol)}</span>
+        ${m.info ? `<p>${esc(m.info)}</p>` : ''}
+      </div>
       <small>${m.kind === 'type' ? `Ta réponse : ${esc(m.given || 'vide')}` : `Ton choix : ${esc(m.kind === 'proto' ? protoText(m.given) : m.given)}`}</small>
     </li>`).join('');
-  return items ? `<div class="review"><h2>À revoir</h2><ul>${items}</ul></div>` : '';
+  return items ? `<div class="review"><h2>À revoir <span>${plural(list.length, 'erreur')}, et pourquoi</span></h2><ul>${items}</ul></div>` : '';
 }
 
 function showResults(res) {
@@ -1689,7 +1703,7 @@ function drawPorts(flashPort) {
   $$('[data-l]').forEach(b => b.classList.toggle('on', Number(b.dataset.l) === portsUi.level));
   const f = portsUi.filter.trim().toLowerCase();
   const rows = S.ports.filter(p =>
-    (!f || String(p.port).includes(f) || p.label.toLowerCase().includes(f)) &&
+    (!f || String(p.port).includes(f) || p.label.toLowerCase().includes(f) || (p.info || '').toLowerCase().includes(f)) &&
     (portsUi.proto === 'all' || p.protocol.includes(portsUi.proto)) &&
     (!portsUi.level || p.level === portsUi.level));
   $('[data-count]').textContent = `${plural(S.ports.length, 'port')} au programme${rows.length !== S.ports.length ? `, ${rows.length} affichés` : ''}`;
@@ -1697,7 +1711,7 @@ function drawPorts(flashPort) {
   list.innerHTML = rows.length ? rows.map((p, i) => `
     <div class="port-row${p.port === flashPort ? ' flash' : ''}" style="animation-delay:${Math.min(i, 20) * 12}ms">
       <b>${p.port}</b>
-      <span>${esc(p.label)}</span>
+      <span class="pl">${esc(p.label)}${p.info ? `<small>${esc(p.info)}</small>` : ''}</span>
       ${levelBadge(p.level)}
       ${protoBadges(p.protocol)}
       ${edit ? `<span class="acts">
@@ -1730,6 +1744,7 @@ function portForm(port) {
     <form data-pform novalidate>
       <div class="field"><label for="pf-port">Numéro de port</label><input class="input" id="pf-port" inputmode="numeric" maxlength="5" value="${editing ? port.port : ''}" required></div>
       <div class="field"><label for="pf-label">Service</label><input class="input" id="pf-label" maxlength="120" value="${editing ? esc(port.label) : ''}" placeholder="Ex. MySQL" required></div>
+      <div class="field"><label for="pf-info">Explication <small class="muted">affichée après une erreur</small></label><textarea class="input" id="pf-info" rows="3" maxlength="300" placeholder="À quoi sert ce port, en une ou deux phrases">${editing ? esc(port.info || '') : ''}</textarea></div>
       <div class="field"><span class="label">Protocole de transport</span>
         <div class="segmented" data-pproto>${['TCP', 'UDP', 'TCP/UDP'].map(p => `<button type="button" data-pp="${p}">${protoText(p)}</button>`).join('')}</div>
       </div>
@@ -1754,7 +1769,7 @@ function portForm(port) {
     (editing ? label : num).focus();
     $('[data-pform]', bg).addEventListener('submit', async e => {
       e.preventDefault();
-      const body = { port: Number(num.value), label: label.value.trim(), protocol: proto, level };
+      const body = { port: Number(num.value), label: label.value.trim(), info: $('#pf-info', bg).value.trim(), protocol: proto, level };
       try {
         if (editing) S.ports = (await api('PATCH', '/api/ports', { ...body, previous: port.port })).ports;
         else S.ports = (await api('POST', '/api/ports', body)).ports;
