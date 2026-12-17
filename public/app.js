@@ -527,6 +527,13 @@ function startEvents() {
     }
   });
   on('players', softRefreshLobby);
+  on('achievements', async d => {
+    try { S.meta = await api('GET', '/api/meta'); } catch { return; }
+    if (S.view === 'ach') showAchievements();
+    if (d.by && d.by !== S.user?.username && d.action === 'add' && S.view !== 'game' && S.config.achievements) {
+      toast(`Nouveau succès à débloquer : ${d.name}`, { icon: glyph('medal') });
+    }
+  });
   on('config', async () => {
     const before = JSON.stringify(S.perms);
     try { await refreshMe(); } catch { return; }
@@ -1121,14 +1128,32 @@ function openProfile() {
       ${S.config.achievements ? `<button class="btn soft small" data-p-ach>${glyph('medal')} Mes succès</button>` : ''}
     </div>`}
     ${lookPicker(look, () => S.user.username)}
+    ${S.user.root ? '' : `<div class="field pref-next">
+      <span class="label">Après une mauvaise réponse</span>
+      <div class="segmented" data-autonext>
+        <button type="button" data-an="0">J'appuie sur Entrée</button>
+        <button type="button" data-an="1">Suite auto après 5 s</button>
+      </div>
+      <small class="muted" data-an-help></small>
+    </div>`}
     <button class="btn block" data-save>Enregistrer</button>
   `, bg => {
     bindLookPicker(bg, look, () => S.user.username);
+    let autoNext = !!S.user.autoNext;
+    const paintAn = () => {
+      $$('[data-an]', bg).forEach(b => b.classList.toggle('on', (b.dataset.an === '1') === autoNext));
+      const help = $('[data-an-help]', bg);
+      if (help) help.textContent = autoNext
+        ? 'L\'explication reste 5 secondes, puis la partie continue toute seule.'
+        : 'La partie attend que tu appuies sur Entrée ou que tu cliques, le temps de lire l\'explication.';
+    };
+    $$('[data-an]', bg).forEach(b => b.addEventListener('click', () => { autoNext = b.dataset.an === '1'; paintAn(); }));
+    paintAn();
     $('[data-p-progress]', bg)?.addEventListener('click', () => { closeModal(); showProgress(); });
     $('[data-p-ach]', bg)?.addEventListener('click', () => { closeModal(); showAchievements(); });
     $('[data-save]', bg).addEventListener('click', async () => {
       try {
-        const r = await api('PATCH', '/api/me', look);
+        const r = await api('PATCH', '/api/me', S.user.root ? look : { ...look, autoNext });
         S.user = r.user;
         closeModal();
         toast('Profil mis à jour');
@@ -1523,6 +1548,20 @@ async function submitAnswer(answer) {
   let auto = r.correct ? (chrono ? 500 : 1000) : 0;
   if (duel) auto = r.correct ? 650 : 0;
   if (auto) setTimeout(proceed, auto);
+  else if (!r.correct && S.user?.autoNext) {
+    /* Choix du profil : l'explication reste 5 secondes, avec un decompte sur le bouton */
+    const btn = $('[data-continue]');
+    btn?.classList.add('counting');
+    const hint = $('.key-hint', btn);
+    let left = 5;
+    if (hint) hint.textContent = String(left);
+    const tick = setInterval(() => {
+      if (S.game !== G || G.waiting !== proceed) return clearInterval(tick);
+      left -= 1;
+      if (hint) hint.textContent = String(Math.max(left, 0));
+      if (left <= 0) { clearInterval(tick); proceed(); }
+    }, 1000);
+  }
 }
 
 async function quitGame() {

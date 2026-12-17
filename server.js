@@ -127,6 +127,24 @@ if (!columns('ports').includes('info')) {
   const set = db.prepare('UPDATE ports SET info = ? WHERE port = ?');
   for (const p of SEED) set.run(p.info || '', p.port);
 }
+/* Preference du joueur apres une erreur : 0 = attendre Entree ou un clic, 1 = suite automatique apres 5 s */
+if (!columns('users').includes('auto_next')) db.exec('ALTER TABLE users ADD COLUMN auto_next INTEGER NOT NULL DEFAULT 0');
+/* Succes crees depuis l'application */
+db.exec(`
+  CREATE TABLE IF NOT EXISTS custom_achievements (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'any',
+    level INTEGER NOT NULL DEFAULT 0,
+    threshold INTEGER NOT NULL,
+    created_by TEXT,
+    created_at INTEGER NOT NULL
+  );
+`);
 if (!columns('scores').includes('level')) db.exec('ALTER TABLE scores ADD COLUMN level INTEGER NOT NULL DEFAULT 1');
 if (!columns('scores').includes('day')) db.exec('ALTER TABLE scores ADD COLUMN day TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS scores_day ON scores(mode, day)');
@@ -183,6 +201,14 @@ const q = {
     WHERE m.team_id = ? AND u.role != 'root' ORDER BY u.username`),
   insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   updateLook: db.prepare('UPDATE users SET avatar = ?, color = ? WHERE id = ?'),
+  updateAutoNext: db.prepare('UPDATE users SET auto_next = ? WHERE id = ?'),
+  customAchs: db.prepare('SELECT * FROM custom_achievements ORDER BY id'),
+  insertCustomAch: db.prepare(`INSERT INTO custom_achievements (name, description, icon, tier, kind, mode, level, threshold, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+  updateCustomAch: db.prepare('UPDATE custom_achievements SET name = ?, description = ?, icon = ?, tier = ?, kind = ?, mode = ?, level = ?, threshold = ? WHERE id = ?'),
+  deleteCustomAch: db.prepare('DELETE FROM custom_achievements WHERE id = ?'),
+  deleteAchCode: db.prepare('DELETE FROM achievements WHERE code = ?'),
+  achHolders: db.prepare('SELECT COUNT(*) AS n FROM achievements WHERE code = ?'),
   updateRole: db.prepare('UPDATE users SET role = ? WHERE id = ?'),
   memberships: db.prepare('SELECT user_id, team_id FROM user_teams'),
   joinTeam: db.prepare('INSERT OR IGNORE INTO user_teams (user_id, team_id) VALUES (?, ?)'),
@@ -312,6 +338,7 @@ const PERMS = [
   { key: 'see_profiles', cat: 'Classement et visibilité', label: 'Consulter le profil des autres', desc: 'Succès et meilleurs scores des joueurs visibles', def: true },
   { key: 'track_group', cat: 'Responsabilités', label: 'Suivre la progression du groupe', desc: 'Rôle de formateur : statistiques port par port de chaque membre', def: false },
   { key: 'ports_edit', cat: 'Responsabilités', label: 'Modifier la liste des ports', def: false },
+  { key: 'ach_edit', cat: 'Responsabilités', label: 'Créer et modifier des succès', desc: 'Nouveaux badges à débloquer, avec leur déclencheur', def: false },
 ];
 const PERM_KEYS = PERMS.map(p => p.key);
 const HIDDEN_FOR_ISOLATED = ['duel', 'duel_outside', 'board_global', 'board_group', 'appear_global', 'see_profiles', 'track_group'];
@@ -395,7 +422,7 @@ function permsOf(u) {
     const mine = teamsOf(u);
     if (!mine.length) Object.assign(out, defaultPerms);
     else for (const k of PERM_KEYS) out[k] = mine.some(t => t.perms[k]);
-    if (u.role === 'admin') out.ports_edit = true;
+    if (u.role === 'admin') { out.ports_edit = true; out.ach_edit = true; }
     if (u.role === 'isolated') for (const k of HIDDEN_FOR_ISOLATED) out[k] = false;
   }
   if (u && u.role === 'root') {
@@ -469,6 +496,7 @@ function publicUser(u) {
     ...card(u),
     role: u.role,
     admin: permsOf(u).ports_edit,
+    autoNext: !!u.auto_next,
     super: isSuper(u),
     root: u.role === 'root',
     isolated: u.role === 'isolated',
@@ -723,11 +751,102 @@ const ACHIEVEMENTS = [
 ];
 const ACH_BY_CODE = new Map(ACHIEVEMENTS.map(a => [a.code, a]));
 
+/* Declencheurs proposes pour les succes crees depuis l'application.
+   game : evalue sur la partie qui vient de se terminer, avec filtre de mode et de palier. */
+const ACH_MODES = { any: 'Tous les modes', classic: 'Classique', sudden: 'Mort subite', chrono: 'Chrono', daily: 'Défi du jour', review: 'Révision ciblée', duel: 'Duel' };
+const TRIGGERS = [
+  { key: 'streak', label: 'Enchaîner des bonnes réponses', unit: 'bonnes réponses d\'affilée', game: true, min: 2, max: 500 },
+  { key: 'misses', label: 'Enchaîner des erreurs', unit: 'erreurs d\'affilée', game: true, min: 2, max: 500 },
+  { key: 'correct', label: 'Bonnes réponses dans une partie', unit: 'bonnes réponses', game: true, min: 1, max: 1000 },
+  { key: 'score', label: 'Score dans une partie', unit: 'points', game: true, min: 100, max: 10000000 },
+  { key: 'fast', label: 'Réponses éclair dans une partie', unit: 'réponses en moins de 2 s', game: true, min: 1, max: 500 },
+  { key: 'perfect', label: 'Partie sans aucune erreur', unit: 'réponses au moins', game: true, min: 1, max: 500 },
+  { key: 'games', label: 'Parties jouées au total', unit: 'parties', game: false, mode: true, min: 1, max: 100000 },
+  { key: 'duel_wins', label: 'Duels gagnés au total', unit: 'victoires', game: false, min: 1, max: 100000 },
+  { key: 'mastered', label: 'Ports maîtrisés', unit: 'ports', game: false, min: 1, max: 1000 },
+  { key: 'daily_streak', label: 'Défis du jour d\'affilée', unit: 'jours de suite', game: false, min: 2, max: 3650 },
+];
+const TRIGGER_BY_KEY = new Map(TRIGGERS.map(t => [t.key, t]));
+
+function triggerText(t, a) {
+  const n = new Intl.NumberFormat('fr-FR').format(a.threshold);
+  const where = a.mode !== 'any' ? ` en ${ACH_MODES[a.mode]}` : '';
+  const lvl = a.level ? `, palier ${LEVELS[a.level].name} ou plus` : '';
+  switch (t.key) {
+    case 'streak': return `Enchaîner ${n} bonnes réponses${where}${lvl}`;
+    case 'misses': return `Enchaîner ${n} erreurs${where}${lvl}`;
+    case 'correct': return `${n} bonnes réponses dans une partie${where}${lvl}`;
+    case 'score': return `Marquer ${n} points dans une partie${where}${lvl}`;
+    case 'fast': return `${n} réponses en moins de 2 secondes dans une partie${where}${lvl}`;
+    case 'perfect': return `Finir une partie sans erreur avec au moins ${n} réponses${where}${lvl}`;
+    case 'games': return `Jouer ${n} parties${where}`;
+    case 'duel_wins': return `Gagner ${n} duels`;
+    case 'mastered': return `Maîtriser ${n} ports`;
+    default: return `Relever le défi du jour ${n} jours de suite`;
+  }
+}
+
+let customAchs = [];
+function loadCustomAchs() {
+  customAchs = q.customAchs.all().map(r => ({
+    code: 'c' + r.id, id: r.id, custom: true, name: r.name, desc: r.description, icon: r.icon, tier: r.tier,
+    kind: r.kind, mode: r.mode, level: r.level, threshold: r.threshold, by: r.created_by,
+  }));
+}
+loadCustomAchs();
+const allAchievements = () => [...ACHIEVEMENTS, ...customAchs];
+const achByCode = code => ACH_BY_CODE.get(code) || customAchs.find(a => a.code === code);
+
+function customHit(a, u, game, ctx) {
+  const t = TRIGGER_BY_KEY.get(a.kind);
+  if (!t) return false;
+  if ((t.game || t.mode) && a.mode !== 'any' && game.mode !== a.mode) return false;
+  if (t.game && a.level && (game.level || 0) < a.level) return false;
+  switch (a.kind) {
+    case 'streak': return game.bestStreak >= a.threshold;
+    case 'misses': return (game.worstMiss || 0) >= a.threshold;
+    case 'correct': return game.correct >= a.threshold;
+    case 'score': return game.score >= a.threshold;
+    case 'fast': return game.fast >= a.threshold;
+    case 'perfect': return game.answered >= a.threshold && game.correct === game.answered;
+    case 'games':
+      if (a.mode === 'duel') return q.duelStats.get(u.id).played >= a.threshold;
+      return (a.mode === 'any' ? q.gamesCount.get(u.id).n : q.modeCount.get(u.id, a.mode).n) >= a.threshold;
+    case 'duel_wins': return q.duelStats.get(u.id).wins >= a.threshold;
+    case 'mastered': return ctx.mastery.mastered >= a.threshold;
+    case 'daily_streak': return dailyStreak(u.id) >= a.threshold;
+    default: return false;
+  }
+}
+
+function validCustomAch(body) {
+  const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+  const t = TRIGGER_BY_KEY.get(String(body.kind || ''));
+  if (!name || name.length > 40) throw new HttpError(400, 'Le nom est vide ou trop long (40 caractères au plus)');
+  if (!t) throw new HttpError(400, 'Déclencheur inconnu');
+  const threshold = Number(body.threshold);
+  if (!Number.isInteger(threshold) || threshold < t.min || threshold > t.max) throw new HttpError(400, `Le seuil doit être compris entre ${t.min} et ${t.max}`);
+  const mode = t.game || t.mode ? String(body.mode || 'any') : 'any';
+  if (!ACH_MODES[mode]) throw new HttpError(400, 'Mode inconnu');
+  let level = t.game ? Number(body.level || 0) : 0;
+  if (![0, 1, 2, 3].includes(level)) throw new HttpError(400, 'Palier inconnu');
+  if (level === 1) level = 0;
+  const tier = Number(body.tier);
+  if (![1, 2, 3].includes(tier)) throw new HttpError(400, 'Rang inconnu');
+  const icon = String(body.icon || '');
+  if (!/^[a-z0-9_]{1,24}$/.test(icon)) throw new HttpError(400, 'Icône inconnue');
+  const draft = { kind: t.key, mode, level, threshold };
+  let desc = String(body.desc || '').trim().replace(/\s+/g, ' ');
+  if (!desc) desc = triggerText(t, draft);
+  if (desc.length > 120) throw new HttpError(400, 'La description est trop longue (120 caractères au plus)');
+  return { name, desc, icon, tier, ...draft };
+}
+
 function grant(userId, codes) {
   const now = Date.now();
   const out = [];
   for (const code of new Set(codes)) {
-    if (q.grant.run(userId, code, now).changes > 0) out.push(ACH_BY_CODE.get(code));
+    if (q.grant.run(userId, code, now).changes > 0) out.push(achByCode(code));
   }
   return out;
 }
@@ -761,6 +880,7 @@ function checkAchievements(u, game, ctx = {}) {
   const m = masteryOf(u.id).summary;
   if (m.total && m.mastered >= Math.ceil(m.total / 2)) c.push('master_half');
   if (m.total && m.mastered === m.total) c.push('master_all');
+  for (const a of customAchs) if (customHit(a, u, game, { ...ctx, mastery: m })) c.push(a.code);
   return grant(u.id, c);
 }
 
@@ -1476,7 +1596,9 @@ function dailyInfo(u) {
 const routes = {
   'GET /api/meta': () => ({
     levels: LEVELS,
-    achievements: ACHIEVEMENTS,
+    achievements: allAchievements(),
+    triggers: TRIGGERS,
+    achModes: ACH_MODES,
     perms: PERMS,
     settings: SETTINGS_SPEC,
     colors: COLORS,
@@ -1492,7 +1614,7 @@ const routes = {
       stats: statsOf(u.id),
       config: publicConfig(),
       daily: dailyInfo(u),
-      achievements: { unlocked: ach, total: ACHIEVEMENTS.length },
+      achievements: { unlocked: ach, total: allAchievements().length },
       mastery: masteryOf(u.id).summary,
       scopes: scopesOf(u),
       tracks: trackable(u).map(t => teamCard(t.id)),
@@ -1531,11 +1653,54 @@ const routes = {
 
   'PATCH /api/me': async (req) => {
     const u = requireUser(req);
-    const { avatar, color } = await readJson(req);
+    const { avatar, color, autoNext } = await readJson(req);
     validLook(avatar, color);
     q.updateLook.run(avatar, color, u.id);
+    if (autoNext !== undefined) q.updateAutoNext.run(autoNext ? 1 : 0, u.id);
     broadcast('scores', {});
     return { user: publicUser(q.userById.get(u.id)) };
+  },
+
+  /* ---- Succes crees depuis l'application ---- */
+
+  'POST /api/achievements': async (req) => {
+    const u = requirePerm(req, 'ach_edit', 'Création de succès non autorisée');
+    const a = validCustomAch(await readJson(req));
+    if (allAchievements().some(x => x.name.toLowerCase() === a.name.toLowerCase())) throw new HttpError(409, 'Un succès porte déjà ce nom');
+    q.insertCustomAch.run(a.name, a.desc, a.icon, a.tier, a.kind, a.mode, a.level, a.threshold, u.username, Date.now());
+    loadCustomAchs();
+    broadcast('achievements', { by: u.username, action: 'add', name: a.name });
+    return { achievements: allAchievements() };
+  },
+
+  'PATCH /api/achievements': async (req) => {
+    const u = requirePerm(req, 'ach_edit', 'Modification des succès non autorisée');
+    const body = await readJson(req);
+    const id = Number(body.id);
+    if (!customAchs.some(x => x.id === id)) throw new HttpError(404, 'Succès introuvable');
+    const a = validCustomAch(body);
+    if (allAchievements().some(x => x.id !== id && x.name.toLowerCase() === a.name.toLowerCase())) throw new HttpError(409, 'Un succès porte déjà ce nom');
+    q.updateCustomAch.run(a.name, a.desc, a.icon, a.tier, a.kind, a.mode, a.level, a.threshold, id);
+    loadCustomAchs();
+    broadcast('achievements', { by: u.username, action: 'edit', name: a.name });
+    return { achievements: allAchievements() };
+  },
+
+  'DELETE /api/achievements': async (req) => {
+    const u = requirePerm(req, 'ach_edit', 'Suppression des succès non autorisée');
+    const { id } = await readJson(req);
+    const a = customAchs.find(x => x.id === Number(id));
+    if (!a) throw new HttpError(404, 'Succès introuvable');
+    q.deleteAchCode.run(a.code);
+    q.deleteCustomAch.run(a.id);
+    loadCustomAchs();
+    broadcast('achievements', { by: u.username, action: 'delete', name: a.name });
+    return { achievements: allAchievements() };
+  },
+
+  'GET /api/achievements/holders': (req, res, url) => {
+    requirePerm(req, 'ach_edit', 'Non autorisé');
+    return { n: q.achHolders.get(String(url.searchParams.get('code') || '')).n };
   },
 
   /* ---- Ports ---- */

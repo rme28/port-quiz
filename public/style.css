@@ -1242,3 +1242,35 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 @media (max-width: 680px) {
   body[data-view="game"] .duel-dock { top: 12px; bottom: auto; }
 }
+
+/* ---------- Choix apres une erreur et editeur de succes ---------- */
+[hidden] { display: none !important; }
+.pref-next .segmented { display: flex; }
+.pref-next .segmented button { flex: 1; }
+.pref-next small { display: block; margin-top: 6px; font-size: 13px; }
+.btn.counting { position: relative; overflow: hidden; }
+.btn.counting .key-hint { display: inline-block; min-width: 1.6em; text-align: center; }
+.btn.counting::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: rgba(255,255,255,.55); transform-origin: left; animation: shrink 5s linear forwards; }
+.ach-admin { margin-bottom: 18px; }
+.ach-admin .section-head h2 small { font-size: 14px; margin-left: 6px; }
+.ach-admin .note { margin: 14px 0 0; }
+.ach-edit-wrap { position: relative; }
+.ach-edit-wrap .acts { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; background: var(--surface-2); border-radius: 10px; }
+.ach-preview { margin-bottom: 18px; }
+.ach-preview .ach { animation: none; }
+.af-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.icon-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 6px; max-height: 172px; overflow-y: auto; padding: 4px; border-radius: 12px; background: var(--bg); }
+.icon-pick button { aspect-ratio: 1; display: grid; place-items: center; border: 0; border-radius: 10px; background: none; color: var(--muted); transition: background .15s, color .15s, transform .15s var(--spring); }
+.icon-pick button:hover { background: var(--surface-2); color: var(--text); }
+.icon-pick button.on { background: var(--surface-3); color: var(--brand); transform: scale(1.06); box-shadow: inset 0 0 0 2px var(--brand); }
+.icon-pick .gl { width: 22px; height: 22px; }
+@media (max-width: 680px) {
+  .af-grid { grid-template-columns: 1fr; }
+}
+.af-grid > .field { min-width: 0; }
+.af-grid .input, .af-grid .select, .af-grid .combo { width: 100%; min-width: 0; }
+.af-unit { font-size: 12px; margin-top: -2px; }
+.icon-pick { overflow-x: hidden; }
+.modal.wide { width: min(620px, 100%); overflow-x: hidden; }
+.ach-admin .ach { background: var(--surface-2); padding-right: 84px; }
+.ach-admin .ach-edit-wrap .acts { background: var(--surface-3); top: 50%; transform: translateY(-50%); }

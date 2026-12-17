@@ -960,19 +960,24 @@ function drawProgressGrid(ports) {
 /* Succes                                                               */
 /* =================================================================== */
 
+const achUi = { edit: false };
+
 async function showAchievements() {
   if (S.guest || !S.config.achievements) return showLobby();
   history.replaceState(null, '', '#/achievements');
   let data;
   try { data = await api('GET', '/api/player'); } catch (e) { return toastError(e.message); }
+  const editor = !!S.perms.ach_edit;
+  if (!editor) achUi.edit = false;
   const all = S.meta?.achievements || [];
   const got = new Map(data.achievements.map(a => [a.code, a.unlocked_at]));
-  const n = got.size;
+  const n = all.filter(a => got.has(a.code)).length;
   const list = [...all].sort((a, b) => (got.has(b.code) - got.has(a.code)) || a.tier - b.tier);
+  const customs = all.filter(a => a.custom);
   mount('ach', `
   ${topbar()}
   <main class="wrap">
-    ${pageHead('Succès', 'Des défis à relever en jouant. Les badges dorés sont les plus difficiles.')}
+    ${pageHead('Succès', 'Des défis à relever en jouant. Les badges dorés sont les plus difficiles.', editor ? `<label class="toggle"><input type="checkbox" data-ach-edit ${achUi.edit ? 'checked' : ''}><i></i>Mode édition</label>` : '')}
     <section class="card ach-head">
       <div class="ach-count"><b>${n}</b><span>sur ${all.length}</span></div>
       <div class="ach-progress"><span class="mbar big"><i class="mg" data-achbar style="width:0"></i></span>
@@ -981,13 +986,168 @@ async function showAchievements() {
         </div>
       </div>
     </section>
+    ${achUi.edit ? `
+    <section class="card section ach-admin">
+      <div class="section-head">
+        <h2>Succès créés ${customs.length ? `<small class="muted">${customs.length}</small>` : ''}</h2>
+        <button class="btn green small" data-ach-add>${ICONS.plus} Nouveau succès</button>
+      </div>
+      ${customs.length ? `<div class="ach-grid">${customs.map((a, i) => `
+        <div class="ach-edit-wrap">
+          ${achCard(a, true, i)}
+          <span class="acts">
+            <button class="icon-btn" data-ach-mod="${a.id}" title="Modifier" aria-label="Modifier ${esc(a.name)}">${ICONS.edit}</button>
+            <button class="icon-btn danger" data-ach-del="${a.id}" title="Supprimer" aria-label="Supprimer ${esc(a.name)}">${ICONS.trash}</button>
+          </span>
+        </div>`).join('')}</div>`
+        : `<p class="muted">Aucun succès créé pour l'instant. Les ${all.length} succès d'origine ne sont pas modifiables.</p>`}
+      <p class="note">Un nouveau succès se débloque à la fin de la prochaine partie de chaque joueur qui remplit la condition.</p>
+    </section>` : ''}
     <div class="ach-grid">${list.map((a, i) => achCard(a, got.has(a.code), i, got.get(a.code))).join('')}</div>
   </main>`, root => {
     bindTopbar(root);
     $('[data-back]', root).addEventListener('click', showLobby);
+    $('[data-ach-edit]', root)?.addEventListener('change', e => { achUi.edit = e.target.checked; showAchievements(); });
+    $('[data-ach-add]', root)?.addEventListener('click', () => achForm(null));
+    $$('[data-ach-mod]', root).forEach(b => b.addEventListener('click', () => achForm(customs.find(a => a.id === Number(b.dataset.achMod)))));
+    $$('[data-ach-del]', root).forEach(b => b.addEventListener('click', async () => {
+      const a = customs.find(x => x.id === Number(b.dataset.achDel));
+      let holders = 0;
+      try { holders = (await api('GET', `/api/achievements/holders?code=${encodeURIComponent(a.code)}`)).n; } catch { /* sans compteur */ }
+      const text = holders
+        ? `${plural(holders, 'joueur')} ${holders > 1 ? 'l\'ont' : 'l\'a'} déjà débloqué et le ${holders > 1 ? 'perdront' : 'perdra'}. Cette suppression est définitive.`
+        : 'Personne ne l\'a encore débloqué. Cette suppression est définitive.';
+      if (!(await confirmBox(`Supprimer « ${a.name} » ?`, text, 'Supprimer'))) return;
+      try {
+        S.meta.achievements = (await api('DELETE', '/api/achievements', { id: a.id })).achievements;
+        toast(`Succès « ${a.name} » supprimé`);
+        showAchievements();
+      } catch (e) { toastError(e.message); }
+    }));
     setTimeout(() => { const b = $('[data-achbar]', root); if (b) b.style.width = `${pct(n, all.length)}%`; }, 120);
-    keyHandler = e => { if (e.key === 'Escape') showLobby(); };
+    keyHandler = e => { if (e.key === 'Escape' && !e.target.matches('input')) showLobby(); };
   });
+}
+
+/* Icones proposees : pictogrammes de l'interface puis avatars */
+const achIcons = () => [...new Set([...Object.keys(GLYPHS), ...Object.keys(window.AVATARS)])];
+
+/* Texte de la condition, identique a celui que le serveur genere si la description reste vide */
+function achConditionText(f) {
+  const n = fmt(f.threshold || 0);
+  const modes = S.meta.achModes || {};
+  const where = f.mode !== 'any' ? ` en ${modes[f.mode]}` : '';
+  const lvl = f.level ? `, palier ${LEVEL_NAMES[f.level]} ou plus` : '';
+  switch (f.kind) {
+    case 'streak': return `Enchaîner ${n} bonnes réponses${where}${lvl}`;
+    case 'misses': return `Enchaîner ${n} erreurs${where}${lvl}`;
+    case 'correct': return `${n} bonnes réponses dans une partie${where}${lvl}`;
+    case 'score': return `Marquer ${n} points dans une partie${where}${lvl}`;
+    case 'fast': return `${n} réponses en moins de 2 secondes dans une partie${where}${lvl}`;
+    case 'perfect': return `Finir une partie sans erreur avec au moins ${n} réponses${where}${lvl}`;
+    case 'games': return `Jouer ${n} parties${where}`;
+    case 'duel_wins': return `Gagner ${n} duels`;
+    case 'mastered': return `Maîtriser ${n} ports`;
+    default: return `Relever le défi du jour ${n} jours de suite`;
+  }
+}
+
+function achForm(a) {
+  const triggers = S.meta.triggers || [];
+  const modes = S.meta.achModes || {};
+  const editing = !!a;
+  const f = editing
+    ? { name: a.name, desc: a.desc, icon: a.icon, tier: a.tier, kind: a.kind, mode: a.mode, level: a.level, threshold: a.threshold }
+    : { name: '', desc: '', icon: 'star', tier: 1, kind: 'streak', mode: 'any', level: 0, threshold: 15 };
+  /* La description suit la condition tant qu'elle n'a pas ete ecrite a la main */
+  let descAuto = !editing || f.desc === achConditionText(f);
+  const trig = () => triggers.find(t => t.key === f.kind);
+  modal(`
+    <div class="modal-head">
+      <h2>${editing ? 'Modifier le succès' : 'Nouveau succès'}</h2>
+      <button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button>
+    </div>
+    <form data-aform novalidate>
+      <div class="ach-preview" data-apreview></div>
+      <div class="field"><label for="af-name">Nom</label><input class="input" id="af-name" maxlength="40" value="${esc(f.name)}" placeholder="Ex. Marathonien" required></div>
+      <div class="af-grid">
+        <div class="field"><label for="af-kind">Déclencheur</label>
+          <select class="select" id="af-kind">${triggers.map(t => `<option value="${t.key}" ${t.key === f.kind ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
+        </div>
+        <div class="field"><label for="af-th">Seuil</label>
+          <input class="input" id="af-th" inputmode="numeric" maxlength="8" value="${f.threshold}">
+          <small class="muted af-unit" data-unit></small>
+        </div>
+        <div class="field" data-row-mode><label for="af-mode">Mode de jeu</label>
+          <select class="select" id="af-mode">${Object.entries(modes).map(([k, v]) => `<option value="${k}" ${k === f.mode ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+        </div>
+        <div class="field" data-row-level><label for="af-level">Palier minimum</label>
+          <select class="select" id="af-level">
+            <option value="0" ${!f.level ? 'selected' : ''}>Tous les paliers</option>
+            ${[2, 3].map(l => `<option value="${l}" ${l === f.level ? 'selected' : ''}>${LEVEL_NAMES[l]} ou plus</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="af-desc">Description <small class="muted">écrite toute seule d'après la condition, modifiable</small></label>
+        <input class="input" id="af-desc" maxlength="120" value="${esc(f.desc)}">
+      </div>
+      <div class="field"><span class="label">Rang</span>
+        <div class="segmented" data-atier>${[1, 2, 3].map(t => `<button type="button" data-at="${t}">${['Bronze', 'Argent', 'Or'][t - 1]}</button>`).join('')}</div>
+      </div>
+      <div class="field"><span class="label">Icône</span>
+        <div class="icon-pick" data-icons>${achIcons().map(k => `<button type="button" data-ic="${k}" title="${k}" aria-label="Icône ${k}">${glyph(k)}</button>`).join('')}</div>
+      </div>
+      <div class="form-error" data-error></div>
+      <div class="modal-actions">
+        <button type="button" class="btn soft" data-close>Annuler</button>
+        <button type="submit" class="btn green">${editing ? 'Enregistrer' : 'Créer le succès'}</button>
+      </div>
+    </form>`, bg => {
+    const name = $('#af-name', bg);
+    const desc = $('#af-desc', bg);
+    const th = $('#af-th', bg);
+    const paint = () => {
+      const t = trig();
+      const scoped = t.game || t.mode;
+      $('[data-row-mode]', bg).hidden = !scoped;
+      $('[data-row-level]', bg).hidden = !t.game;
+      if (!scoped) f.mode = 'any';
+      if (!t.game) f.level = 0;
+      $('[data-unit]', bg).textContent = `${t.unit}, de ${fmt(t.min)} à ${fmt(t.max)}`;
+      if (descAuto) { f.desc = achConditionText(f); desc.value = f.desc; }
+      $$('[data-at]', bg).forEach(b => b.classList.toggle('on', Number(b.dataset.at) === f.tier));
+      $$('[data-ic]', bg).forEach(b => b.classList.toggle('on', b.dataset.ic === f.icon));
+      $('[data-apreview]', bg).innerHTML = achCard({ name: f.name || 'Nom du succès', desc: f.desc || achConditionText(f), icon: f.icon, tier: f.tier }, true);
+    };
+    name.addEventListener('input', () => { f.name = name.value; paint(); });
+    desc.addEventListener('input', () => { f.desc = desc.value; descAuto = !desc.value.trim(); paint(); });
+    th.addEventListener('input', () => { th.value = th.value.replace(/\D/g, ''); f.threshold = Number(th.value) || 0; paint(); });
+    $('#af-kind', bg).addEventListener('change', e => {
+      f.kind = e.target.value;
+      const t = trig();
+      if (f.threshold < t.min || f.threshold > t.max) { f.threshold = t.min; th.value = t.min; }
+      paint();
+    });
+    $('#af-mode', bg).addEventListener('change', e => { f.mode = e.target.value; paint(); });
+    $('#af-level', bg).addEventListener('change', e => { f.level = Number(e.target.value); paint(); });
+    $$('[data-at]', bg).forEach(b => b.addEventListener('click', () => { f.tier = Number(b.dataset.at); paint(); }));
+    $$('[data-ic]', bg).forEach(b => b.addEventListener('click', () => { f.icon = b.dataset.ic; paint(); }));
+    paint();
+    name.focus();
+    $('[data-aform]', bg).addEventListener('submit', async e => {
+      e.preventDefault();
+      const body = { ...f, desc: descAuto ? '' : f.desc.trim() };
+      try {
+        const r = editing
+          ? await api('PATCH', '/api/achievements', { ...body, id: a.id })
+          : await api('POST', '/api/achievements', body);
+        S.meta.achievements = r.achievements;
+        closeModal();
+        toast(editing ? `Succès « ${f.name.trim()} » modifié` : `Succès « ${f.name.trim()} » créé`);
+        showAchievements();
+      } catch (ex) { $('[data-error]', bg).textContent = ex.message; }
+    });
+  }, { wide: true });
 }
 
 /* =================================================================== */
