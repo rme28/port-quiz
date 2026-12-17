@@ -740,7 +740,7 @@ async function showLobby() {
 }
 
 function scopeLabel(s) {
-  if (s === 'global') return 'Général';
+  if (s === 'global') return 'Tout le monde';
   if (s[0] === 'g') return teamOfScope(s)?.name || 'Mon groupe';
   return 'Mes scores';
 }

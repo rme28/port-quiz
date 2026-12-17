@@ -1300,3 +1300,22 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 .user-row { animation-fill-mode: backwards; }
 .af-grid > .field:first-child { grid-column: 1 / -1; }
 .af-grid > .field { align-content: start; }
+
+/* ---------- Barres de defilement ---------- */
+/* Fines, sombres, sans fond : la poignee n'apparait franchement qu'au survol */
+/* Firefox : proprietes standard. Chrome et Safari gardent le style ::-webkit-scrollbar, que scrollbar-color desactiverait */
+@supports not selector(::-webkit-scrollbar) {
+  html { scrollbar-color: #3a4350 transparent; }
+  .modal, .icon-pick, .dd-menu { scrollbar-width: thin; scrollbar-color: #3a4350 transparent; }
+}
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: #353d49; border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: #4a5462; }
+.modal::-webkit-scrollbar, .icon-pick::-webkit-scrollbar, .dd-menu::-webkit-scrollbar { width: 10px; }
+.modal::-webkit-scrollbar-track { margin: 14px 0; }
+.icon-pick::-webkit-scrollbar-track { margin: 6px 0; }
+::-webkit-scrollbar-button { display: none; height: 0; width: 0; }
+
+/* ---------- Groupe par defaut ---------- */
+.def-tag { font-style: normal; font-size: 11px; font-weight: 700; margin-left: 8px; padding: 1px 7px; border-radius: 6px; background: rgba(53,184,114,.16); color: #5fd391; vertical-align: 1px; }

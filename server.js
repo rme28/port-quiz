@@ -128,6 +128,8 @@ if (!columns('ports').includes('info')) {
   for (const p of SEED) set.run(p.info || '', p.port);
 }
 /* Preference du joueur apres une erreur : 0 = attendre Entree ou un clic, 1 = suite automatique apres 5 s */
+/* Serie de bonnes reponses qui continue d'une partie a l'autre (reglage desactive par defaut) */
+if (!columns('users').includes('run_streak')) db.exec('ALTER TABLE users ADD COLUMN run_streak INTEGER NOT NULL DEFAULT 0');
 if (!columns('users').includes('auto_next')) db.exec('ALTER TABLE users ADD COLUMN auto_next INTEGER NOT NULL DEFAULT 0');
 /* Succes crees depuis l'application */
 db.exec(`
@@ -202,6 +204,10 @@ const q = {
   insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   updateLook: db.prepare('UPDATE users SET avatar = ?, color = ? WHERE id = ?'),
   updateAutoNext: db.prepare('UPDATE users SET auto_next = ? WHERE id = ?'),
+  runHit: db.prepare('UPDATE users SET run_streak = run_streak + 1 WHERE id = ? RETURNING run_streak'),
+  runMiss: db.prepare('UPDATE users SET run_streak = 0 WHERE id = ?'),
+  runReset: db.prepare('UPDATE users SET run_streak = 0'),
+  groupless: db.prepare("SELECT id FROM users WHERE role != 'root' AND id NOT IN (SELECT user_id FROM user_teams)"),
   customAchs: db.prepare('SELECT * FROM custom_achievements ORDER BY id'),
   insertCustomAch: db.prepare(`INSERT INTO custom_achievements (name, description, icon, tier, kind, mode, level, threshold, created_by, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -326,6 +332,7 @@ const SETTINGS_SPEC = {
   showRoles: { section: 'Profils', type: 'bool', def: false, label: 'Afficher les statuts', desc: 'Badges Administrateur et Super admin visibles sur les profils. Sinon, seule l\'administration les montre.' },
   hints: { section: 'Partie', type: 'bool', def: true, label: 'Aides autorisées', desc: 'Indice et 50/50, qui divisent les points par deux.' },
   achievements: { section: 'Partie', type: 'bool', def: true, label: 'Succès', desc: 'Badges à débloquer en jouant.' },
+  carryStreak: { section: 'Partie', type: 'bool', def: false, label: 'Séries sur plusieurs parties', desc: 'Pour les succès de série, les bonnes réponses d\'affilée continuent d\'une partie à l\'autre et seule une erreur remet le compteur à zéro. Le score et le multiplicateur restent comptés partie par partie.' },
 };
 
 const PERMS = [
@@ -400,6 +407,22 @@ function loadMemberships() {
   }
 }
 loadTeams();
+
+/* Groupe par defaut : les nouveaux joueurs y entrent, on peut ensuite les deplacer ou en ajouter d'autres.
+   Au premier demarrage, le groupe "Général" est repris s'il existe, sinon cree, et les joueurs sans groupe y entrent. */
+let defaultTeamId = readSetting('defaultTeam', undefined);
+if (defaultTeamId === undefined) {
+  let t = q.teamByName.get('Général');
+  if (!t) {
+    q.insertTeam.run('Général', '#c8ced6', JSON.stringify(defaultPerms), Date.now());
+    t = q.teamByName.get('Général');
+  }
+  defaultTeamId = t.id;
+  q.setSetting.run('defaultTeam', JSON.stringify(defaultTeamId));
+  for (const { id } of q.groupless.all()) q.joinTeam.run(id, defaultTeamId);
+  loadTeams();
+}
+const defaultTeam = () => (defaultTeamId != null && teams.has(defaultTeamId) ? defaultTeamId : null);
 
 const teamIdsOf = u => (u ? (memberOf.get(u.id) || []).filter(id => teams.has(id)) : []);
 const teamsOf = u => teamIdsOf(u).map(id => teams.get(id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
@@ -814,13 +837,18 @@ loadCustomAchs();
 const allAchievements = () => [...ACHIEVEMENTS, ...customAchs];
 const achByCode = code => ACH_BY_CODE.get(code) || customAchs.find(a => a.code === code);
 
+/* Meilleure serie a retenir pour les succes : celle de la partie, ou celle qui continue d'une partie a l'autre si le reglage est actif */
+function seriesOf(game) {
+  return settings.carryStreak ? Math.max(game.bestStreak, game.bestRun || 0) : game.bestStreak;
+}
+
 function customHit(a, u, game, ctx) {
   const t = TRIGGER_BY_KEY.get(a.kind);
   if (!t) return false;
   if (t.game && a.mode !== 'any' && game.mode !== a.mode) return false;
   if (t.game && a.level && (game.level || 0) < a.level) return false;
   switch (a.kind) {
-    case 'streak': return game.bestStreak >= a.threshold;
+    case 'streak': return seriesOf(game) >= a.threshold;
     case 'misses': return (game.worstMiss || 0) >= a.threshold;
     case 'correct': return game.correct >= a.threshold;
     case 'score': return game.score >= a.threshold;
@@ -948,8 +976,9 @@ function checkAchievements(u, game, ctx = {}) {
   if (!settings.achievements || !u || u.role === 'root') return [];
   const c = [];
   if (game.answered > 0) c.push('first_game');
-  if (game.bestStreak >= 10) c.push('streak_10');
-  if (game.bestStreak >= 25) c.push('streak_25');
+  const streak = seriesOf(game);
+  if (streak >= 10) c.push('streak_10');
+  if (streak >= 25) c.push('streak_25');
   if (game.fast >= 10) c.push('lightning');
   if (game.worstMiss >= 5) c.push('miss_5');
   if (game.worstMiss >= 10) c.push('miss_10');
@@ -1646,6 +1675,7 @@ function adminState() {
     settings,
     defaultPerms,
     noTeam: users.filter(u => !u.teams.length && u.role !== 'root').length,
+    defaultTeam: defaultTeam(),
   };
 }
 
@@ -1731,6 +1761,7 @@ const routes = {
     checkPasswordRules(String(password));
     validLook(avatar, color);
     const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, 'user', Date.now());
+    if (defaultTeam() != null) { q.joinTeam.run(Number(r.lastInsertRowid), defaultTeam()); loadMemberships(); }
     openSession(req, res, Number(r.lastInsertRowid));
     broadcast('players');
     return { user: publicUser(q.userById.get(Number(r.lastInsertRowid))) };
@@ -2053,6 +2084,7 @@ const routes = {
     checkPasswordRules(String(password));
     checkRole(actor, role);
     const list = teamList(teamIds !== undefined ? teamIds : teamId);
+    if (!list.length && defaultTeam() != null) list.push(defaultTeam());
     const avatar = AVATARS[crypto.randomInt(AVATARS.length)];
     const color = COLORS[crypto.randomInt(COLORS.length)];
     const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, Date.now());
@@ -2135,6 +2167,15 @@ const routes = {
     return adminState();
   },
 
+  'POST /api/admin/teams/default': async (req) => {
+    requireSuper(req);
+    const { id } = await readJson(req);
+    if (id !== null && !teams.has(Number(id))) throw new HttpError(404, 'Groupe introuvable');
+    defaultTeamId = id === null ? null : Number(id);
+    q.setSetting.run('defaultTeam', JSON.stringify(defaultTeamId));
+    return adminState();
+  },
+
   'DELETE /api/admin/teams': async (req) => {
     requireSuper(req);
     const { id } = await readJson(req);
@@ -2161,9 +2202,12 @@ const routes = {
         }
       }
       const wasOff = !settings.achievements;
+      const carryWasOff = !settings.carryStreak;
       settings = next;
       q.setSetting.run('config', JSON.stringify(settings));
       if (wasOff && settings.achievements) backfillAll();
+      /* Les series continues repartent de zero a chaque activation */
+      if (carryWasOff && settings.carryStreak) q.runReset.run();
     }
     if (body.defaultPerms) {
       defaultPerms = normPerms({ ...defaultPerms, ...body.defaultPerms });
@@ -2314,8 +2358,13 @@ const routes = {
       game.streak += 1;
       game.bestStreak = Math.max(game.bestStreak, game.streak);
       game.missRun = 0;
+      if (settings.carryStreak && game.userId) {
+        const run = q.runHit.get(game.userId);
+        if (run) game.bestRun = Math.max(game.bestRun || 0, run.run_streak);
+      }
     } else {
       game.streak = 0;
+      if (settings.carryStreak && game.userId) q.runMiss.run(game.userId);
       game.missRun += 1;
       game.worstMiss = Math.max(game.worstMiss, game.missRun);
       game.mistakes.push({ port: c.target.port, label: c.target.label, protocol: c.target.protocol, info: c.target.info || '', given, kind: c.kind });

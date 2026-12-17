@@ -1401,7 +1401,7 @@ function adminUsers(panel) {
           <div class="field"><label for="nu-name">Pseudo</label><input class="input" id="nu-name" maxlength="16" autocomplete="off"></div>
           <div class="field"><label for="nu-pass">Mot de passe</label><input class="input" id="nu-pass" type="password" maxlength="128" autocomplete="new-password"></div>
           <div class="field"><label for="nu-role">Statut</label><select class="select" id="nu-role">${roleOptions('user')}</select></div>
-          ${st.teams.length ? `<div class="field"><label>Groupes</label><div class="chip-pick" data-nu-teams>${st.teams.map(t => `<button type="button" class="cp" data-nt="${t.id}" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</button>`).join('')}</div></div>` : ''}
+          ${st.teams.length ? `<div class="field"><label>Groupes</label><div class="chip-pick" data-nu-teams>${st.teams.map(t => `<button type="button" class="cp${t.id === st.defaultTeam ? ' on' : ''}" data-nt="${t.id}" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</button>`).join('')}</div></div>` : ''}
           <button class="btn green block" type="submit">Créer le compte</button>
         </form>
         <section class="card section legend-card">
@@ -1472,7 +1472,7 @@ function adminUsers(panel) {
     if (r) {
       name.value = '';
       pass.value = '';
-      $$('[data-nt]', panel).forEach(b => b.classList.remove('on'));
+      $$('[data-nt]', panel).forEach(b => b.classList.toggle('on', Number(b.dataset.nt) === adminState.defaultTeam));
       draw();
     }
   });
@@ -1530,9 +1530,9 @@ function adminTeams(panel) {
     <div class="teams-layout">
       <aside class="card section team-list">
         <h2>Groupes</h2>
-        <p>Chaque groupe a ses propres droits. Les joueurs sans groupe suivent les droits par défaut.</p>
+        <p>Chaque groupe a ses propres droits. Les nouveaux joueurs entrent dans le groupe par défaut. Ceux qui n'ont aucun groupe suivent les droits par défaut.</p>
         <button class="team-item" data-team="default"><i class="dot" style="--c:#6b7582"></i><span><b>Sans groupe</b><small>Droits par défaut, ${plural(st.noTeam, 'joueur')}</small></span>${ICONS.chevronRight}</button>
-        ${st.teams.map((t, i) => `<button class="team-item" data-team="${t.id}" style="animation-delay:${i * 30}ms"><i class="dot" style="--c:${esc(t.color)}"></i><span><b>${esc(t.name)}</b><small>${plural(t.members, 'membre')}</small></span>${ICONS.chevronRight}</button>`).join('')}
+        ${st.teams.map((t, i) => `<button class="team-item" data-team="${t.id}" style="animation-delay:${i * 30}ms"><i class="dot" style="--c:${esc(t.color)}"></i><span><b>${esc(t.name)}${t.id === st.defaultTeam ? '<em class="def-tag">Par défaut</em>' : ''}</b><small>${plural(t.members, 'membre')}</small></span>${ICONS.chevronRight}</button>`).join('')}
         <form class="newteam" data-newteam novalidate>
           <input class="input" data-tname maxlength="30" placeholder="Nom du nouveau groupe" aria-label="Nom du nouveau groupe">
           <button class="btn green small" type="submit">${ICONS.plus} Créer</button>
@@ -1606,6 +1606,12 @@ function drawTeamEditor(panel) {
           </div>
           ${others.length ? `<div class="add-member"><select class="select small" data-addm aria-label="Ajouter un joueur"><option value="">Ajouter un joueur au groupe</option>${others.map(u => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join('')}</select></div>` : ''}
         </div>
+        <div class="perm-cat">
+          <label class="perm">
+            <span><b>Groupe par défaut</b><small>Les nouveaux joueurs y entrent à l'inscription ou à la création de leur compte. On peut ensuite les déplacer ou leur ajouter d'autres groupes.</small></span>
+            <span class="toggle"><input type="checkbox" data-tdefault ${team.id === adminState.defaultTeam ? 'checked' : ''}><i></i></span>
+          </label>
+        </div>
         <div class="team-actions">
           <button class="btn soft small" data-track>${glyph('chart')} Suivre la progression du groupe</button>
           <button class="btn danger small" data-tdel>${ICONS.trash} Supprimer le groupe</button>
@@ -1659,6 +1665,12 @@ function drawTeamEditor(panel) {
     if (await adminCall('PATCH', '/api/admin/users', { username: name, addTeam: team.id }, `${name} rejoint ${team.name}`)) { refreshTeamList(panel); drawTeamEditor(panel); }
   });
   $('[data-track]', box).addEventListener('click', () => showGroup(team.id));
+  $('[data-tdefault]', box)?.addEventListener('change', async e => {
+    const on = e.target.checked;
+    const msg = on ? `Les nouveaux joueurs entreront dans ${team.name}` : 'Les nouveaux joueurs n\'entreront plus dans aucun groupe';
+    if (await adminCall('POST', '/api/admin/teams/default', { id: on ? team.id : null }, msg)) { adminTeams(panel); enhanceSelects(panel); }
+    else e.target.checked = !on;
+  });
   $('[data-tdel]', box).addEventListener('click', async () => {
     if (!(await confirmBox(`Supprimer le groupe ${team.name} ?`, 'Ses membres le quittent. Ceux qui n\'ont plus aucun groupe suivent les droits par défaut. Les scores sont conservés.', 'Supprimer'))) return;
     if (await adminCall('DELETE', '/api/admin/teams', { id: team.id }, `Groupe ${team.name} supprimé`)) { adminUi.team = 'default'; adminTeams(panel); enhanceSelects(panel); }

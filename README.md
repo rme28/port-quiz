@@ -25,6 +25,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 
 - Les joueurs peuvent être rangés dans un ou plusieurs groupes (une classe, une équipe, des formateurs).
 - Chaque groupe a ses propres droits, activables un par un : modes de jeu, paliers, aides, duels (dans le groupe ou en dehors), classement général et de groupe, apparition dans le classement général, consultation des profils, suivi de la progression du groupe, modification de la liste des ports.
+- Groupe par défaut : les nouveaux joueurs y entrent à l'inscription ou à la création de leur compte, puis on peut les déplacer ou leur ajouter d'autres groupes. Au premier démarrage, le groupe « Général » est repris (ou créé) et choisi par défaut, et les joueurs qui n'avaient aucun groupe y entrent. Le groupe par défaut se change depuis l'éditeur de chaque groupe.
 - Un joueur membre de plusieurs groupes cumule leurs droits : un droit est accordé dès qu'un de ses groupes l'accorde.
 - Les joueurs sans groupe suivent des droits par défaut, eux aussi réglables.
 - Le suivi de progression et le classement de groupe restent propres à chaque groupe : un formateur ne suit que les groupes qui lui donnent ce droit.
@@ -41,7 +42,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 
 - Joueurs : création, statut, groupes, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
 - Groupes : création, nom, couleur, membres et droits détaillés, enregistrés immédiatement.
-- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, affichage des statuts sur les profils et affichage des groupes sous les pseudos (tous deux désactivés par défaut : statuts visibles seulement dans l'administration, et chacun ne voit que ses propres groupes).
+- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, séries sur plusieurs parties (désactivé par défaut : pour les succès de série, les bonnes réponses d'affilée continuent d'une partie à l'autre jusqu'à la prochaine erreur), affichage des statuts sur les profils et affichage des groupes sous les pseudos (tous deux désactivés par défaut : statuts visibles seulement dans l'administration, et chacun ne voit que ses propres groupes).
 - Données : remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 
