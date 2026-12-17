@@ -228,7 +228,7 @@ const MODES = {
   duel: { name: 'Duel', short: 'Duel', icon: 'swords' },
 };
 const PLAY_MODES = ['classic', 'sudden', 'chrono'];
-const BOARD_MODES = ['classic', 'sudden', 'chrono', 'daily'];
+const BOARD_MODES = ['classic', 'sudden', 'chrono', 'daily', 'duel'];
 const LEVEL_NAMES = { 1: 'Débutant', 2: 'Confirmé', 3: 'Expert' };
 const LEVEL_MULT = { 1: 1, 2: 1.5, 3: 2 };
 
@@ -1061,15 +1061,19 @@ async function loadBoard() {
     const r = await api('GET', `/api/leaderboard?mode=${mode}&period=${period}&scope=${scope || ''}&level=${level}`);
     if (S.board.mode !== mode || S.board.period !== period || S.board.scope !== scope || (mode !== 'daily' && (S.board.level || 0) !== level) || !list.isConnected) return;
     const sum = mode === 'daily' && period !== 'day';
+    const duel = mode === 'duel';
+    const detail = row => duel
+      ? `${plural(row.games, 'duel')}, ${Math.round(row.score / row.games * 100)} % de victoires`
+      : `${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level && !level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}`;
     list.innerHTML = r.rows.length
       ? r.rows.map((row, i) => `
         <li class="row${row.username === S.user.username ? ' me' : ''}${canOpenProfile(row.username) ? ' clickable' : ''}" data-player="${esc(row.username)}" style="animation-delay:${i * 30}ms">
           <span class="rank">${i + 1}</span>
           ${avatar(row)}
-          <span class="row-name">${esc(row.username)}<small>${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level && !level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}</small>${row.teams?.length ? `<span class="row-teams">${row.teams.map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('')}</span>` : ''}</span>
-          <span class="row-score">${fmt(row.score)}</span>
+          <span class="row-name">${esc(row.username)}<small>${detail(row)}</small>${row.teams?.length ? `<span class="row-teams">${row.teams.map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('')}</span>` : ''}</span>
+          <span class="row-score">${fmt(row.score)}${duel ? `<small>victoire${row.score > 1 ? 's' : ''}</small>` : ''}</span>
         </li>`).join('')
-      : `<li class="empty">${ICONS.trophy}<div>Aucun score ${period === 'day' ? "aujourd'hui" : period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>${scope === 'self' ? 'Lance une partie pour commencer.' : 'Sois le premier à t\'inscrire ici.'}</div></li>`;
+      : `<li class="empty">${ICONS.trophy}<div>${duel ? 'Aucun duel joué' : 'Aucun score'} ${period === 'day' ? "aujourd'hui" : period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>${scope === 'self' ? 'Lance une partie pour commencer.' : 'Sois le premier à t\'inscrire ici.'}</div></li>`;
     $$('.row.clickable', list).forEach(li => li.addEventListener('click', () => openPlayer(li.dataset.player)));
     const foot = $('[data-me]');
     if (scope === 'self') {
@@ -1077,8 +1081,12 @@ async function loadBoard() {
       return;
     }
     foot.hidden = !!S.user.root;
+    if (r.hidden) {
+      foot.innerHTML = `<span class="private-note">${ICONS.lock} Tu as choisi de ne pas apparaître dans ce groupe</span>`;
+      return;
+    }
     foot.innerHTML = r.me
-      ? `<span>Ta place</span><span><b>${ordinal(r.me.rank)}</b> avec ${fmt(r.me.score)} points</span>`
+      ? `<span>Ta place</span><span><b>${ordinal(r.me.rank)}</b> avec ${duel ? plural(r.me.score, 'victoire') : `${fmt(r.me.score)} points`}</span>`
       : `<span>Tu n'es pas encore classé en ${MODES[mode].name}${level ? ` ${LEVEL_NAMES[level]}` : ''}</span>`;
   } catch {
     list.innerHTML = '<li class="empty">Classement indisponible</li>';
@@ -1113,6 +1121,8 @@ const AN_HELP = {
 
 async function openSettings() {
   const root = !!S.user?.root;
+  const groups = root || S.user?.isolated ? [] : S.user?.teams || [];
+  const showGlobal = root ? null : S.user?.showGlobal ?? null;
   let others = 0;
   try { others = (await api('GET', '/api/me/sessions')).others; } catch { /* compteur indisponible */ }
   const toggleRow = (key, title, desc, on) => `
@@ -1137,6 +1147,22 @@ async function openSettings() {
         <small class="muted set-help" data-an-help></small>
       </div>
     </section>`}
+    ${groups.length || showGlobal !== null ? `
+    <section class="set-block">
+      <h3>Visibilité</h3>
+      <p class="muted set-help">Dans un groupe où tu n'apparais pas, ton nom et tes scores disparaissent de son classement et tu ne peux ni défier ni être défié par ses membres. Les duels ne se jouent qu'entre joueurs d'un même groupe.</p>
+      ${showGlobal !== null ? `
+      <label class="perm">
+        <span><b>Classement de tout le monde</b><small>Apparaître dans le classement commun à tous les joueurs</small></span>
+        <span class="toggle"><input type="checkbox" data-global ${showGlobal ? 'checked' : ''}><i></i></span>
+      </label>` : ''}
+      ${groups.length > 1 ? `<div class="vis-quick"><button type="button" class="btn soft small" data-vis-all="1">Partout</button><button type="button" class="btn soft small" data-vis-all="0">Nulle part</button></div>` : ''}
+      ${groups.map(t => `
+      <label class="perm">
+        <span><b><span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span></b><small>Apparaître dans le classement et les duels du groupe</small></span>
+        <span class="toggle"><input type="checkbox" data-vis="${t.id}" ${t.hidden ? '' : 'checked'}><i></i></span>
+      </label>`).join('')}
+    </section>` : ''}
     <section class="set-block">
       <h3>Affichage et son</h3>
       ${toggleRow('sound', 'Sons', 'Petits effets sonores pendant les parties et à l\'accueil.', Sound.on)}
@@ -1173,10 +1199,38 @@ async function openSettings() {
       autoNext = next;
       paintAn();
       try {
-        const r = await api('PATCH', '/api/me', { avatar: S.user.avatar, color: S.user.color, autoNext });
+        const r = await api('PATCH', '/api/me', { autoNext });
         S.user = r.user;
         toast(autoNext ? 'Suite automatique après 5 secondes' : 'La partie attendra Entrée ou un clic');
       } catch (e) { autoNext = !autoNext; paintAn(); toastError(e.message); }
+    }));
+    const saveVisibility = async () => {
+      const boxes = $$('[data-vis]', bg);
+      const hiddenTeams = boxes.filter(b => !b.checked).map(b => Number(b.dataset.vis));
+      try {
+        const r = await api('PATCH', '/api/me', { hiddenTeams });
+        S.user = r.user;
+        toast(!hiddenTeams.length ? 'Tu apparais dans tous tes groupes'
+          : hiddenTeams.length === boxes.length ? 'Tu n\'apparais plus dans aucun groupe'
+          : `Masqué dans ${plural(hiddenTeams.length, 'groupe')}`);
+        loadBoard();
+      } catch (ex) { toastError(ex.message); }
+    };
+    $$('[data-vis]', bg).forEach(b => b.addEventListener('change', saveVisibility));
+    $('[data-global]', bg)?.addEventListener('change', async e => {
+      try {
+        const r = await api('PATCH', '/api/me', { showGlobal: e.target.checked });
+        S.user = r.user;
+        toast(e.target.checked ? 'Tu apparais dans le classement de tout le monde' : 'Tu n\'apparais plus dans le classement de tout le monde');
+        loadBoard();
+      } catch (ex) { e.target.checked = !e.target.checked; toastError(ex.message); }
+    });
+    $$('[data-vis-all]', bg).forEach(b => b.addEventListener('click', () => {
+      const on = b.dataset.visAll === '1';
+      const boxes = $$('[data-vis]', bg);
+      if (boxes.every(x => x.checked === on)) return;
+      boxes.forEach(x => { x.checked = on; });
+      saveVisibility();
     }));
     $('[data-set="sound"]', bg).addEventListener('change', e => {
       if (e.target.checked !== Sound.on) Sound.toggle();

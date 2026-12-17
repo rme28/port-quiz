@@ -13,7 +13,7 @@ const ROOT_PASSWORD = process.env.ROOT_PASSWORD || '';
 const SESSION_DAYS = 30;
 const PROTOCOLS = ['TCP', 'UDP', 'TCP/UDP'];
 const ASSIGNABLE = ['user', 'isolated', 'admin', 'superadmin'];
-const RANKED = ['classic', 'sudden', 'chrono', 'daily'];
+const BOARDS = ['classic', 'sudden', 'chrono', 'daily', 'duel'];
 const LEVELS = {
   1: { name: 'Débutant', mult: 1, desc: 'Les ports incontournables' },
   2: { name: 'Confirmé', mult: 1.5, desc: 'Les ports courants en plus' },
@@ -127,10 +127,12 @@ if (!columns('ports').includes('info')) {
   const set = db.prepare('UPDATE ports SET info = ? WHERE port = ?');
   for (const p of SEED) set.run(p.info || '', p.port);
 }
-/* Preference du joueur apres une erreur : 0 = attendre Entree ou un clic, 1 = suite automatique apres 5 s */
 /* Serie de bonnes reponses qui continue d'une partie a l'autre (reglage desactive par defaut) */
 if (!columns('users').includes('run_streak')) db.exec('ALTER TABLE users ADD COLUMN run_streak INTEGER NOT NULL DEFAULT 0');
+/* Preference du joueur apres une erreur : 0 = attendre Entree ou un clic, 1 = suite automatique apres 5 s */
 if (!columns('users').includes('auto_next')) db.exec('ALTER TABLE users ADD COLUMN auto_next INTEGER NOT NULL DEFAULT 0');
+/* Choix du joueur de ne pas apparaitre dans le classement de tout le monde */
+if (!columns('users').includes('hide_global')) db.exec('ALTER TABLE users ADD COLUMN hide_global INTEGER NOT NULL DEFAULT 0');
 /* Succes crees depuis l'application */
 db.exec(`
   CREATE TABLE IF NOT EXISTS custom_achievements (
@@ -160,6 +162,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS user_teams_team ON user_teams(team_id);
   CREATE INDEX IF NOT EXISTS match_players_user ON match_players(user_id);
 `);
+
+/* Visibilite choisie par le joueur dans chacun de ses groupes : 1 = absent du classement et des duels du groupe */
+if (!columns('user_teams').includes('hidden')) db.exec('ALTER TABLE user_teams ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+/* Palier joue pendant un duel (0 pour les duels enregistres avant ce champ) */
+if (!columns('matches').includes('level')) db.exec('ALTER TABLE matches ADD COLUMN level INTEGER NOT NULL DEFAULT 0');
 
 /* Un joueur peut appartenir a plusieurs groupes : l'ancienne colonne team_id passe dans user_teams */
 db.exec(`INSERT OR IGNORE INTO user_teams (user_id, team_id)
@@ -194,7 +201,7 @@ function seedPorts() {
 }
 if (db.prepare('SELECT COUNT(*) n FROM ports').get().n === 0) seedPorts();
 
-const BOARD_COLS = 'u.id AS uid, u.username, u.avatar, u.color, u.role';
+const BOARD_COLS = 'u.id, u.id AS uid, u.username, u.avatar, u.color, u.role, u.hide_global';
 
 const q = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
@@ -204,6 +211,7 @@ const q = {
   insertUser: db.prepare('INSERT INTO users (username, pass_hash, avatar, color, role, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
   updateLook: db.prepare('UPDATE users SET avatar = ?, color = ? WHERE id = ?'),
   updateAutoNext: db.prepare('UPDATE users SET auto_next = ? WHERE id = ?'),
+  updateHideGlobal: db.prepare('UPDATE users SET hide_global = ? WHERE id = ?'),
   runHit: db.prepare('UPDATE users SET run_streak = run_streak + 1 WHERE id = ? RETURNING run_streak'),
   runMiss: db.prepare('UPDATE users SET run_streak = 0 WHERE id = ?'),
   runReset: db.prepare('UPDATE users SET run_streak = 0'),
@@ -216,7 +224,8 @@ const q = {
   deleteAchCode: db.prepare('DELETE FROM achievements WHERE code = ?'),
   achHolders: db.prepare('SELECT COUNT(*) AS n FROM achievements WHERE code = ?'),
   updateRole: db.prepare('UPDATE users SET role = ? WHERE id = ?'),
-  memberships: db.prepare('SELECT user_id, team_id FROM user_teams'),
+  memberships: db.prepare('SELECT user_id, team_id, hidden FROM user_teams'),
+  setTeamHidden: db.prepare('UPDATE user_teams SET hidden = ? WHERE user_id = ? AND team_id = ?'),
   joinTeam: db.prepare('INSERT OR IGNORE INTO user_teams (user_id, team_id) VALUES (?, ?)'),
   leaveTeam: db.prepare('DELETE FROM user_teams WHERE user_id = ? AND team_id = ?'),
   leaveTeams: db.prepare('DELETE FROM user_teams WHERE user_id = ?'),
@@ -306,7 +315,13 @@ const q = {
   deleteAchUser: db.prepare('DELETE FROM achievements WHERE user_id = ?'),
   deleteAchAll: db.prepare('DELETE FROM achievements'),
 
-  insertMatch: db.prepare('INSERT INTO matches (players, created_at) VALUES (?, ?)'),
+  insertMatch: db.prepare('INSERT INTO matches (players, created_at, level) VALUES (?, ?, ?)'),
+  /* Classement des duels : victoires, puis meilleur taux de victoire */
+  boardDuel: db.prepare(`
+    SELECT ${BOARD_COLS}, SUM(mp.won) AS score, MAX(m.created_at) AS at, 0 AS level, COUNT(*) AS games
+    FROM match_players mp JOIN matches m ON m.id = mp.match_id JOIN users u ON u.id = mp.user_id
+    WHERE m.created_at >= ? AND (? = 0 OR m.level = ?)
+    GROUP BY mp.user_id`),
   insertMatchPlayer: db.prepare('INSERT INTO match_players (match_id, user_id, score, place, won, forfeit) VALUES (?, ?, ?, ?, ?, ?)'),
   duelStats: db.prepare('SELECT COUNT(*) AS played, COALESCE(SUM(won), 0) AS wins FROM match_players WHERE user_id = ?'),
   deleteDuelsAll: db.prepare('DELETE FROM matches'),
@@ -347,7 +362,6 @@ const PERMS = [
   { key: 'level_3', cat: 'Difficulté', label: 'Palier Expert', desc: 'Tous les ports, y compris les plus rares', def: true },
   { key: 'hints', cat: 'Difficulté', label: 'Aides en partie', desc: 'Indice et 50/50', def: true },
   { key: 'duel', cat: 'Duels', label: 'Lancer et accepter des duels', def: true },
-  { key: 'duel_outside', cat: 'Duels', label: 'Défier hors de ses groupes', desc: 'Sinon, uniquement avec des joueurs qui partagent un groupe', def: true },
   { key: 'board_global', cat: 'Classement et visibilité', label: 'Voir le classement général', def: true },
   { key: 'board_group', cat: 'Classement et visibilité', label: 'Voir le classement du groupe', def: true },
   { key: 'appear_global', cat: 'Classement et visibilité', label: 'Apparaître dans le classement général', def: true },
@@ -357,7 +371,7 @@ const PERMS = [
   { key: 'ach_edit', cat: 'Responsabilités', label: 'Créer et modifier des succès', desc: 'Nouveaux badges à débloquer, avec leur déclencheur', def: false },
 ];
 const PERM_KEYS = PERMS.map(p => p.key);
-const HIDDEN_FOR_ISOLATED = ['duel', 'duel_outside', 'board_global', 'board_group', 'appear_global', 'see_profiles', 'track_group'];
+const HIDDEN_FOR_ISOLATED = ['duel', 'board_global', 'board_group', 'appear_global', 'see_profiles', 'track_group'];
 
 function readSetting(key, fallback) {
   const row = q.setting.get(key);
@@ -401,11 +415,19 @@ function loadTeams() {
 
 /* Appartenances gardees en memoire : les classements les consultent pour chaque ligne */
 let memberOf = new Map();
+let permsCache = new Map();
+let hiddenIn = new Map();
 function loadMemberships() {
+  permsCache = new Map();
   memberOf = new Map();
+  hiddenIn = new Map();
   for (const r of q.memberships.all()) {
     if (!memberOf.has(r.user_id)) memberOf.set(r.user_id, []);
     memberOf.get(r.user_id).push(r.team_id);
+    if (r.hidden) {
+      if (!hiddenIn.has(r.user_id)) hiddenIn.set(r.user_id, new Set());
+      hiddenIn.get(r.user_id).add(r.team_id);
+    }
   }
 }
 loadTeams();
@@ -429,9 +451,17 @@ const defaultTeam = () => (defaultTeamId != null && teams.has(defaultTeamId) ? d
 const teamIdsOf = u => (u ? (memberOf.get(u.id) || []).filter(id => teams.has(id)) : []);
 const teamsOf = u => teamIdsOf(u).map(id => teams.get(id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
 const teamCards = u => teamsOf(u).map(t => teamCard(t.id));
+/* Le joueur apparait-il dans le classement et les duels de ce groupe ? */
+const shownIn = (uid, teamId) => !hiddenIn.get(uid)?.has(teamId);
+const visibleTeamsOf = u => teamsOf(u).filter(t => shownIn(u.id, t.id));
 function sharedTeams(a, b) {
   const other = new Set(teamIdsOf(b));
   return teamsOf(a).filter(t => other.has(t.id));
+}
+/* Groupes communs ou chacun des deux joueurs a choisi d'apparaitre */
+function sharedVisibleTeams(a, b) {
+  const other = new Set(visibleTeamsOf(b).map(t => t.id));
+  return visibleTeamsOf(a).filter(t => other.has(t.id));
 }
 
 const isSuper = u => !!u && (u.role === 'root' || u.role === 'superadmin');
@@ -441,8 +471,18 @@ function teamCard(id) {
   return t ? { id: t.id, name: t.name, color: t.color } : null;
 }
 
-/* Droits effectifs : statut, puis groupe (ou droits par defaut), puis interrupteurs globaux */
+/* Droits effectifs, calcules une fois par joueur et par statut : les classements les consultent pour chaque ligne.
+   Le cache se vide des que les groupes, les appartenances ou les reglages changent. */
 function permsOf(u) {
+  if (!u) return computePerms(null);
+  const key = u.id + ':' + u.role;
+  let p = permsCache.get(key);
+  if (!p) permsCache.set(key, p = Object.freeze(computePerms(u)));
+  return p;
+}
+
+/* Droits effectifs : statut, puis groupe (ou droits par defaut), puis interrupteurs globaux */
+function computePerms(u) {
   const out = {};
   if (!u) {
     for (const k of PERM_KEYS) out[k] = false;
@@ -529,16 +569,18 @@ function publicUser(u) {
     role: u.role,
     admin: permsOf(u).ports_edit,
     autoNext: !!u.auto_next,
+    /* null : le droit d'apparaitre dans le classement de tout le monde n'est pas accorde */
+    showGlobal: permsOf(u).appear_global && u.role !== 'isolated' ? !u.hide_global : null,
     super: isSuper(u),
     root: u.role === 'root',
     isolated: u.role === 'isolated',
-    teams: teamCards(u),
+    teams: teamsOf(u).map(t => ({ ...teamCard(t.id), hidden: !shownIn(u.id, t.id) })),
   };
 }
 
 /* Ce que les autres voient d'un joueur : le statut n'apparait que si l'option est cochee */
 /* Groupes des autres joueurs : visibles seulement si l'option est cochee */
-const shownTeams = u => (settings.showTeams ? teamCards(u) : []);
+const shownTeams = u => (settings.showTeams ? visibleTeamsOf(u).map(t => teamCard(t.id)) : []);
 
 function playerCard(u, full = false) {
   const out = { ...card(u), teams: full ? teamCards(u) : shownTeams(u) };
@@ -688,21 +730,30 @@ function scopesOf(u) {
   return out;
 }
 
+/* Present dans le classement de tout le monde : droit du groupe, puis choix du joueur */
+const appearsGlobal = u => u.role !== 'isolated' && u.role !== 'root' && permsOf(u).appear_global && !u.hide_global;
+
 function inScope(r, scope, viewer) {
   if (r.role === 'root') return false;
   if (scope === 'self') return r.uid === viewer.id;
   if (r.role === 'isolated') return false;
-  if (/^g\d+$/.test(scope)) return (memberOf.get(r.uid) || []).includes(Number(scope.slice(1)));
-  return permsOf(r).appear_global;
+  if (/^g\d+$/.test(scope)) {
+    const id = Number(scope.slice(1));
+    return (memberOf.get(r.uid) || []).includes(id) && shownIn(r.uid, id);
+  }
+  return appearsGlobal(r);
 }
 
 /* level : 0 pour tous les paliers confondus, sinon uniquement les parties jouees dans ce palier */
 function boardRows(mode, period, scope, viewer, level = 0) {
   let rows;
   if (mode === 'daily') rows = period === 'day' ? q.boardDay.all(dayKey()) : q.boardSum.all(since(period));
+  else if (mode === 'duel') rows = q.boardDuel.all(since(period), level, level);
   else rows = q.boardMax.all(mode, since(period), level, level);
   rows = rows.filter(r => inScope(r, scope, viewer));
-  rows.sort((a, b) => b.score - a.score || a.at - b.at);
+  /* A egalite : en duel le meilleur taux de victoire, sinon le premier arrive */
+  if (mode === 'duel') rows.sort((a, b) => b.score - a.score || b.score / b.games - a.score / a.games || b.games - a.games);
+  else rows.sort((a, b) => b.score - a.score || a.at - b.at);
   return rows;
 }
 
@@ -728,8 +779,8 @@ function canSeeProfile(v, t) {
   if (canTrack(v, t)) return true;
   const p = permsOf(v);
   if (!p.see_profiles || v.role === 'isolated' || t.role === 'isolated') return false;
-  if (sharedTeams(v, t).some(x => x.perms.board_group)) return true;
-  return p.board_global && permsOf(t).appear_global;
+  if (sharedVisibleTeams(v, t).some(x => x.perms.board_group)) return true;
+  return p.board_global && appearsGlobal(t);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1258,7 +1309,7 @@ function finishGame(game, { completed = false } = {}) {
     const prevTop = boardRows(game.mode, 'all', 'global', u, game.level)[0];
     const prevOverall = boardRows(game.mode, 'all', 'global', u)[0];
     q.insertScore.run(u.id, game.mode, game.score, game.correct, game.answered, game.bestStreak, duration, now, game.level, null);
-    const counts = game.score > 0 && u.role !== 'isolated' && permsOf(u).appear_global;
+    const counts = game.score > 0 && appearsGlobal(u);
     res.personalBest = prevBest === null || game.score > prevBest;
     res.previousBest = prevBest;
     res.worldRecord = counts && (!prevTop || game.score > prevTop.score);
@@ -1266,7 +1317,7 @@ function finishGame(game, { completed = false } = {}) {
     res.rank = rankIn(game.mode, 'all', u, game.level);
   }
   res.unlocked = checkAchievements(u, game, { completed, worldRecord: res.overallRecord });
-  const visible = u.role !== 'isolated' && permsOf(u).appear_global;
+  const visible = appearsGlobal(u);
   broadcast('scores', visible ? { mode: game.mode, level: game.level, username: u.username, score: game.score, record: res.worldRecord } : {});
   return res;
 }
@@ -1339,11 +1390,7 @@ function canDuel(a, b) {
   const pa = permsOf(a);
   const pb = permsOf(b);
   if (!pa.duel || !pb.duel) return false;
-  const ta = teamIdsOf(a);
-  const tb = teamIdsOf(b);
-  if (!ta.length && !tb.length) return true;
-  if (ta.some(id => tb.includes(id))) return true;
-  return pa.duel_outside && pb.duel_outside;
+  return sharedVisibleTeams(a, b).length > 0;
 }
 
 /* ---- Salle d'attente : l'hote invite jusqu'a 19 joueurs, la partie part quand tout le monde a repondu */
@@ -1531,7 +1578,7 @@ function resolveDuel(duel) {
   const known = rows.filter(r => r.u);
   if (known.length >= 2) {
     const now = Date.now();
-    const matchId = Number(q.insertMatch.run(rows.length, now).lastInsertRowid);
+    const matchId = Number(q.insertMatch.run(rows.length, now, duel.level || 0).lastInsertRowid);
     for (const r of known) q.insertMatchPlayer.run(matchId, r.id, r.g.score, r.place, r.won ? 1 : 0, r.forfeit ? 1 : 0);
   }
 
@@ -1787,10 +1834,20 @@ const routes = {
 
   'PATCH /api/me': async (req) => {
     const u = requireUser(req);
-    const { avatar, color, autoNext } = await readJson(req);
-    validLook(avatar, color);
-    q.updateLook.run(avatar, color, u.id);
+    const { avatar, color, autoNext, hiddenTeams, showGlobal } = await readJson(req);
+    if (avatar !== undefined || color !== undefined) {
+      validLook(avatar, color);
+      q.updateLook.run(avatar, color, u.id);
+    }
     if (autoNext !== undefined) q.updateAutoNext.run(autoNext ? 1 : 0, u.id);
+    if (showGlobal !== undefined) q.updateHideGlobal.run(showGlobal ? 0 : 1, u.id);
+    /* Groupes dans lesquels le joueur ne veut pas apparaitre (classement et duels) */
+    if (hiddenTeams !== undefined) {
+      if (!Array.isArray(hiddenTeams)) throw new HttpError(400, 'Liste de groupes invalide');
+      const hide = new Set(hiddenTeams.map(Number));
+      for (const id of teamIdsOf(u)) q.setTeamHidden.run(hide.has(id) ? 1 : 0, u.id, id);
+      loadMemberships();
+    }
     broadcast('scores', {});
     return { user: publicUser(q.userById.get(u.id)) };
   },
@@ -1910,7 +1967,7 @@ const routes = {
 
   'GET /api/leaderboard': (req, res, url) => {
     const mode = url.searchParams.get('mode');
-    if (!RANKED.includes(mode)) throw new HttpError(400, 'Mode inconnu');
+    if (!BOARDS.includes(mode)) throw new HttpError(400, 'Mode inconnu');
     const u = currentUser(req);
     if (!u) return { rows: [], me: null, scopes: [] };
     let period = url.searchParams.get('period');
@@ -1926,6 +1983,7 @@ const routes = {
       rows: rows.slice(0, 20).map(pubRow),
       me: idx >= 0 ? { rank: idx + 1, score: rows[idx].score } : null,
       scope, scopes, period, level,
+      hidden: /^g\d+$/.test(scope) && !shownIn(u.id, Number(scope.slice(1))),
       teams: teamCards(u),
     };
   },
@@ -2136,7 +2194,7 @@ const routes = {
     const teamsChanged = body.teams !== undefined || body.addTeam !== undefined || body.removeTeam !== undefined;
     if (body.teams !== undefined) {
       const list = teamList(body.teams);
-      q.leaveTeams.run(u.id);
+      for (const id of teamIdsOf(u)) if (!list.includes(id)) q.leaveTeam.run(u.id, id);
       for (const id of list) q.joinTeam.run(u.id, id);
     }
     if (body.addTeam != null) q.joinTeam.run(u.id, checkTeam(body.addTeam));
@@ -2233,6 +2291,7 @@ const routes = {
       const wasOff = !settings.achievements;
       const carryWasOff = !settings.carryStreak;
       settings = next;
+      permsCache = new Map();
       q.setSetting.run('config', JSON.stringify(settings));
       if (wasOff && settings.achievements) backfillAll();
       /* Les series continues repartent de zero a chaque activation */

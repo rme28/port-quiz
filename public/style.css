@@ -1344,3 +1344,10 @@ html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms
 .icon-btn.gear:hover { color: var(--text); }
 .pw-form .form-error:empty { display: none; }
 .pw-form .form-error { margin: -4px 0 12px; }
+/* Classement des duels et visibilite par groupe */
+.row-score small { display: block; font-size: 11px; font-weight: 500; color: var(--faint); text-align: right; }
+.vis-quick { display: flex; gap: 8px; margin: 4px 0 10px; }
+.set-block .perm .gchip { font-size: 14px; }
+/* Cinq modes au classement : une seule ligne, largeur partagee */
+[data-bmodes] { display: flex; width: 100%; }
+[data-bmodes] button { flex: 1 1 auto; padding: 7px 8px; white-space: nowrap; }
