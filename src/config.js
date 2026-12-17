@@ -9,6 +9,9 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const ROOT_PASSWORD = process.env.ROOT_PASSWORD || '';
 const SESSION_DAYS = 30;
+/* Nombre de copies quotidiennes de la base gardees dans DATA_DIR/backups ; 0 desactive les copies automatiques */
+const keep = Number.parseInt(process.env.BACKUP_KEEP ?? '7', 10);
+const BACKUP_KEEP = Number.isInteger(keep) && keep >= 0 ? keep : 7;
 const PROTOCOLS = ['TCP', 'UDP', 'TCP/UDP'];
 const ASSIGNABLE = ['user', 'isolated', 'admin', 'superadmin'];
 const BOARDS = ['classic', 'sudden', 'chrono', 'daily', 'duel'];
@@ -19,5 +22,5 @@ const LEVELS = {
 };
 
 module.exports = {
-  PORT, DATA_DIR, PUBLIC_DIR, ROOT_PASSWORD, SESSION_DAYS, PROTOCOLS, ASSIGNABLE, BOARDS, LEVELS,
+  PORT, DATA_DIR, PUBLIC_DIR, ROOT_PASSWORD, SESSION_DAYS, BACKUP_KEEP, PROTOCOLS, ASSIGNABLE, BOARDS, LEVELS,
 };

@@ -14,6 +14,7 @@ const { games } = require('./src/game/store');
 const { dropGame } = require('./src/game/engine');
 const { send } = require('./src/http');
 const { serveStatic } = require('./src/static');
+const { startBackups } = require('./src/backups');
 const routes = require('./src/routes');
 
 /* Menage regulier : parties abandonnees, compteurs de tentatives expires, sessions perimees */
@@ -61,6 +62,8 @@ const server = http.createServer(async (req, res) => {
     }
     try {
       const body = await handler(req, res, url);
+      /* Une route qui envoie un fichier a deja repondu elle-meme */
+      if (res.headersSent) return;
       return send(res, 200, body);
     } catch (e) {
       if (e instanceof HttpError) return send(res, e.status, { error: e.message });
@@ -78,6 +81,8 @@ try {
   const n = backfillAll();
   if (n) console.log(`Succès rattrapés pour ${n} joueur${n > 1 ? 's' : ''}`);
 } catch (e) { console.error('Rattrapage des succès impossible :', e.message); }
+
+startBackups();
 
 server.listen(PORT, () => {
   console.log(`Port Quiz en écoute sur le port ${PORT} (données : ${DATA_DIR})`);

@@ -46,7 +46,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 - Joueurs : création, statut, groupes, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
 - Groupes : création, nom, couleur, membres et droits détaillés, enregistrés immédiatement.
 - Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, séries sur plusieurs parties (désactivé par défaut : pour les succès de série, les bonnes réponses d'affilée continuent d'une partie à l'autre jusqu'à la prochaine erreur), affichage des statuts sur les profils et affichage des groupes sous les pseudos (tous deux désactivés par défaut : statuts visibles seulement dans l'administration, et chacun ne voit que ses propres groupes).
-- Données : remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
+- Données : sauvegardes de la base (liste des copies quotidiennes, téléchargement d'une copie à l'instant), remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 
 ## Stack
@@ -63,6 +63,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 | `PORT`          | `3000`  | Port HTTP                                          |
 | `DATA_DIR`      | `/data` | Dossier de la base SQLite, à rendre persistant     |
 | `ROOT_PASSWORD` |         | Mot de passe du compte `root`, appliqué au démarrage |
+| `BACKUP_KEEP`   | `7`     | Copies quotidiennes gardées, `0` pour les désactiver |
 
 Sans `ROOT_PASSWORD`, le compte `root` n'est pas créé.
 
@@ -109,4 +110,17 @@ Chaque scénario de `test/suites` démarre un serveur neuf sur un port libre, av
 ## Données
 
 La liste de ports initiale, avec le palier et l'explication de chaque port, est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.
-Une copie du dossier `DATA_DIR` suffit pour sauvegarder comptes, groupes, scores, progression et ports.
+### Sauvegardes
+
+Le serveur copie la base au démarrage puis une fois par jour dans `DATA_DIR/backups` (`portquiz-AAAA-MM-JJ-HHMM.db`, heure UTC) et garde les `BACKUP_KEEP` copies les plus récentes. La copie se fait avec `VACUUM INTO` : elle est cohérente même pendant des parties en cours.
+
+Un super administrateur peut aussi télécharger une copie faite à l'instant depuis Administration, onglet Données.
+
+Pour restaurer une copie :
+
+1. arrêter le serveur ;
+2. supprimer `portquiz.db-wal` et `portquiz.db-shm` s'ils existent ;
+3. remplacer `DATA_DIR/portquiz.db` par la copie ;
+4. redémarrer.
+
+Les copies restent dans le même volume que la base : pour se protéger d'une perte du disque, il faut aussi en garder une ailleurs (téléchargement régulier ou copie du dossier `backups`).

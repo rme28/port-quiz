@@ -1760,9 +1760,32 @@ function adminSettings(panel) {
   });
 }
 
+const fileSize = n => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} Ko` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} Mo`);
+const backupDate = ts => new Date(ts).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/* Copies quotidiennes faites par le serveur, et copie a la demande telechargee par le navigateur */
+async function fillBackups(box) {
+  try {
+    const { backups, keep } = await api('GET', '/api/admin/backups');
+    if (!keep) {
+      box.innerHTML = '<p class="backup-empty">Copies automatiques désactivées sur ce serveur (BACKUP_KEEP=0).</p>';
+      return;
+    }
+    box.innerHTML = backups.length
+      ? `<ul class="backup-list">${backups.map(b => `<li><span>${backupDate(b.at)}</span><small>${fileSize(b.size)}</small></li>`).join('')}</ul>`
+      : '<p class="backup-empty">Aucune copie pour le moment.</p>';
+  } catch (e) { box.innerHTML = `<p class="backup-empty">${esc(e.message)}</p>`; }
+}
+
 function adminData(panel) {
   panel.innerHTML = `
     <div class="data-grid">
+      <section class="card section backup-card">
+        <h2>${glyph('database')} Sauvegardes</h2>
+        <p>Le serveur copie la base chaque jour et garde les 7 dernières copies. Le téléchargement contient tout : comptes, groupes, scores, succès et ports.</p>
+        <div data-backups><p class="backup-empty">Chargement</p></div>
+        <a class="btn" href="/api/admin/backup" download>Télécharger une copie</a>
+      </section>
       <section class="card section danger-zone">
         <h2>${glyph('trophy')} Classements</h2>
         <p>Supprime les scores d'un mode ou de tous les modes.</p>
@@ -1795,6 +1818,7 @@ function adminData(panel) {
         <button class="btn soft" data-reset-ports>Restaurer la liste d'origine</button>
       </section>
     </div>`;
+  fillBackups($('[data-backups]', panel));
   $('[data-reset-scores]', panel).addEventListener('click', async () => {
     const mode = $('#rs-mode', panel).value;
     const label = mode === 'all' ? 'de tous les modes' : `du mode ${MODES[mode].name}`;

@@ -4,7 +4,7 @@
 
 const crypto = require('node:crypto');
 
-const { ASSIGNABLE } = require('../config');
+const { ASSIGNABLE, BACKUP_KEEP } = require('../config');
 const { HttpError } = require('../errors');
 const { seedPorts, q } = require('../db');
 const {
@@ -18,6 +18,7 @@ const { backfillAll } = require('../achievements');
 const { dropGamesOf } = require('../game/engine');
 const { leaveRooms } = require('../game/duels');
 const { readJson, requireSuper, userOr404 } = require('../http');
+const { stamp, listBackups, freshCopy } = require('../backups');
 
 /* Qui peut gerer qui : root gere tout le monde sauf lui-meme, un super admin gere les autres statuts */
 function manageable(actor, target) {
@@ -250,5 +251,25 @@ module.exports = {
     seedPorts();
     broadcast('ports', { by: u.username, action: 'reset' });
     return { ports: q.ports.all() };
+  },
+
+  /* ---- Sauvegardes ---- */
+
+  'GET /api/admin/backups': (req) => {
+    requireSuper(req);
+    return { backups: listBackups(), keep: BACKUP_KEEP };
+  },
+
+  /* Copie complete de la base, faite a l'instant et envoyee comme fichier */
+  'GET /api/admin/backup': (req, res) => {
+    requireSuper(req);
+    const data = freshCopy();
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.sqlite3',
+      'Content-Length': data.length,
+      'Content-Disposition': `attachment; filename="portquiz-${stamp()}.db"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(data);
   },
 };
