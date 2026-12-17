@@ -38,7 +38,7 @@ body {
   overflow-x: hidden;
 }
 #app { min-height: 100vh; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 h1, h2, h3 { letter-spacing: -.02em; line-height: 1.1; }
 ::selection { background: var(--brand); color: #fff; }
