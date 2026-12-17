@@ -274,6 +274,9 @@ const q = {
   gamesCount: db.prepare('SELECT COUNT(*) AS n FROM scores WHERE user_id = ? AND total > 0'),
   modeCount: db.prepare('SELECT COUNT(*) AS n FROM scores WHERE user_id = ? AND mode = ? AND total > 0'),
   dailyRow: db.prepare("SELECT id, score, correct, total FROM scores WHERE user_id = ? AND mode = 'daily' AND day = ?"),
+  historyOf: db.prepare('SELECT mode, level, score, correct, total, best_combo FROM scores WHERE user_id = ? AND total > 0'),
+  duelHistoryOf: db.prepare('SELECT mp.won, m.players FROM match_players mp JOIN matches m ON m.id = mp.match_id WHERE mp.user_id = ?'),
+  playerIds: db.prepare("SELECT id FROM users WHERE role != 'root'"),
   dailyDays: db.prepare("SELECT DISTINCT day FROM scores WHERE user_id = ? AND mode = 'daily' AND total > 0 AND day IS NOT NULL ORDER BY day DESC LIMIT 400"),
   counts: db.prepare(`SELECT (SELECT COUNT(*) FROM users WHERE role != 'root') AS players,
     (SELECT COUNT(*) FROM scores WHERE total > 0) AS games`),
@@ -814,7 +817,7 @@ const achByCode = code => ACH_BY_CODE.get(code) || customAchs.find(a => a.code =
 function customHit(a, u, game, ctx) {
   const t = TRIGGER_BY_KEY.get(a.kind);
   if (!t) return false;
-  if ((t.game || t.mode) && a.mode !== 'any' && game.mode !== a.mode) return false;
+  if (t.game && a.mode !== 'any' && game.mode !== a.mode) return false;
   if (t.game && a.level && (game.level || 0) < a.level) return false;
   switch (a.kind) {
     case 'streak': return game.bestStreak >= a.threshold;
@@ -854,6 +857,82 @@ function validCustomAch(body) {
   if (!desc) desc = triggerText(t, draft);
   if (desc.length > 120) throw new HttpError(400, 'La description est trop longue (120 caractères au plus)');
   return { name, desc, icon, tier, ...draft };
+}
+
+/* Rattrapage : un succes ajoute apres coup revient a ceux qui en remplissent deja la condition.
+   Tout ce que l'historique des parties permet de verifier est recalcule ; les series d'erreurs
+   et les reponses eclair ne sont pas conservees, ces succes-la ne comptent qu'a partir de maintenant. */
+function longestDailyRun(userId) {
+  const days = q.dailyDays.all(userId).map(r => dayNum(r.day));
+  let best = 0, run = 0;
+  for (let i = 0; i < days.length; i++) {
+    run = i > 0 && days[i] === days[i - 1] - 1 ? run + 1 : 1;
+    best = Math.max(best, run);
+  }
+  return best;
+}
+
+function backfillUser(userId) {
+  const rows = q.historyOf.all(userId);
+  const duels = q.duelHistoryOf.all(userId);
+  if (!rows.length && !duels.length) return [];
+  const pools = { 1: 0, 2: 0, 3: 0 };
+  for (const p of q.ports.all()) for (const l of [1, 2, 3]) if (p.level <= l) pools[l] += 1;
+  /* Partie allee au bout : toutes les questions du palier posees */
+  const full = r => r.level && pools[r.level] && r.total >= pools[r.level];
+  const any = f => rows.some(f);
+  const count = f => rows.filter(f).length;
+  const wins = duels.filter(d => d.won).length;
+  const m = masteryOf(userId).summary;
+  const dailyRun = longestDailyRun(userId);
+  const dailyN = settings.dailyQuestions;
+  const c = [];
+  if (rows.length) c.push('first_game');
+  if (any(r => r.best_combo >= 10)) c.push('streak_10');
+  if (any(r => r.best_combo >= 25)) c.push('streak_25');
+  if (any(r => r.mode === 'classic' && full(r) && r.correct === r.total)) c.push('flawless');
+  if (any(r => r.mode === 'classic' && full(r) && r.level === 3 && r.total - r.correct < 3)) c.push('expert');
+  if (any(r => r.mode === 'sudden' && full(r) && r.correct === r.total)) c.push('sudden_clear');
+  if (any(r => r.mode === 'chrono' && r.correct >= 30)) c.push('chrono_30');
+  if (any(r => r.mode === 'daily')) c.push('daily_first');
+  if (any(r => r.mode === 'daily' && r.total >= dailyN && r.correct === r.total)) c.push('daily_perfect');
+  if (dailyRun >= 7) c.push('daily_7');
+  if (count(r => r.mode === 'review') >= 10) c.push('review_10');
+  if (rows.length >= 50) c.push('games_50');
+  if (wins >= 1) c.push('duel_win');
+  if (wins >= 10) c.push('duel_10');
+  if (duels.some(d => d.won && d.players >= 5)) c.push('duel_arena');
+  if (m.total && m.mastered >= Math.ceil(m.total / 2)) c.push('master_half');
+  if (m.total && m.mastered === m.total) c.push('master_all');
+  if (any(r => r.score >= 10000)) c.push('score_10k');
+  if (any(r => r.score >= 20000)) c.push('score_20k');
+  if (any(r => r.total >= 5 && r.correct === r.total - 1 && ((r.mode === 'daily' && r.total >= dailyN) || (['classic', 'sudden'].includes(r.mode) && full(r))))) c.push('almost');
+  for (const a of customAchs) {
+    const inScope = r => (a.mode === 'any' || r.mode === a.mode) && (!a.level || r.level >= a.level);
+    const t = a.threshold;
+    let hit = false;
+    switch (a.kind) {
+      case 'streak': hit = any(r => inScope(r) && r.best_combo >= t); break;
+      case 'correct': hit = any(r => inScope(r) && r.correct >= t); break;
+      case 'score': hit = any(r => inScope(r) && r.score >= t); break;
+      case 'perfect': hit = any(r => inScope(r) && r.total >= t && r.correct === r.total); break;
+      case 'games': hit = (a.mode === 'duel' ? duels.length : count(r => a.mode === 'any' || r.mode === a.mode)) >= t; break;
+      case 'duel_wins': hit = wins >= t; break;
+      case 'mastered': hit = m.mastered >= t; break;
+      case 'daily_streak': hit = dailyRun >= t; break;
+      default: hit = false;
+    }
+    if (hit) c.push(a.code);
+  }
+  return grant(userId, c);
+}
+
+/* Passe sur tous les joueurs ; renvoie le nombre de joueurs qui ont recu au moins un succes */
+function backfillAll() {
+  if (!settings.achievements) return 0;
+  let n = 0;
+  for (const { id } of q.playerIds.all()) if (backfillUser(id).length) n += 1;
+  return n;
 }
 
 function grant(userId, codes) {
@@ -1064,8 +1143,7 @@ function totalOf(game) {
 }
 
 /* Apres une erreur, la question suivante n'arrive que quand le joueur a fini de lire l'explication.
-   Le chrono est fige pendant ce temps, dans la limite d'une minute. */
-const PAUSE_MAX = 60e3;
+   Le chrono est fige pendant ce temps, sans limite : lire ne coute jamais de temps. */
 
 function exhausted(game) {
   if (game.mode === 'chrono') return Date.now() > game.deadline;
@@ -1690,10 +1768,12 @@ const routes = {
     const u = requirePerm(req, 'ach_edit', 'Création de succès non autorisée');
     const a = validCustomAch(await readJson(req));
     if (allAchievements().some(x => x.name.toLowerCase() === a.name.toLowerCase())) throw new HttpError(409, 'Un succès porte déjà ce nom');
-    q.insertCustomAch.run(a.name, a.desc, a.icon, a.tier, a.kind, a.mode, a.level, a.threshold, u.username, Date.now());
+    const code = 'c' + q.insertCustomAch.run(a.name, a.desc, a.icon, a.tier, a.kind, a.mode, a.level, a.threshold, u.username, Date.now()).lastInsertRowid;
     loadCustomAchs();
+    backfillAll();
+    const granted = q.achHolders.get(code).n;
     broadcast('achievements', { by: u.username, action: 'add', name: a.name });
-    return { achievements: allAchievements() };
+    return { achievements: allAchievements(), granted };
   },
 
   'PATCH /api/achievements': async (req) => {
@@ -1703,10 +1783,13 @@ const routes = {
     if (!customAchs.some(x => x.id === id)) throw new HttpError(404, 'Succès introuvable');
     const a = validCustomAch(body);
     if (allAchievements().some(x => x.id !== id && x.name.toLowerCase() === a.name.toLowerCase())) throw new HttpError(409, 'Un succès porte déjà ce nom');
+    const before = q.achHolders.get('c' + id).n;
     q.updateCustomAch.run(a.name, a.desc, a.icon, a.tier, a.kind, a.mode, a.level, a.threshold, id);
     loadCustomAchs();
+    backfillAll();
+    const granted = q.achHolders.get('c' + id).n - before;
     broadcast('achievements', { by: u.username, action: 'edit', name: a.name });
-    return { achievements: allAchievements() };
+    return { achievements: allAchievements(), granted };
   },
 
   'DELETE /api/achievements': async (req) => {
@@ -2077,8 +2160,10 @@ const routes = {
           next[k] = n;
         }
       }
+      const wasOff = !settings.achievements;
       settings = next;
       q.setSetting.run('config', JSON.stringify(settings));
+      if (wasOff && settings.achievements) backfillAll();
     }
     if (body.defaultPerms) {
       defaultPerms = normPerms({ ...defaultPerms, ...body.defaultPerms });
@@ -2283,7 +2368,7 @@ const routes = {
       if (game.pending) return { question: publicQuestion(game), state: { ...gameState(game), total: totalOf(game) } };
       throw new HttpError(409, 'Aucune question en attente');
     }
-    if (game.mode === 'chrono') game.deadline += Math.min(now - game.paused, PAUSE_MAX);
+    if (game.mode === 'chrono') game.deadline += now - game.paused;
     game.paused = 0;
     if (exhausted(game)) return { finished: true, result: finishGame(game), state: gameState(game) };
     const question = buildQuestion(game);
@@ -2410,6 +2495,12 @@ const server = http.createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   serveStatic(req, res, url);
 });
+
+/* Au demarrage : les succes ajoutes depuis la derniere version reviennent a ceux qui les meritent deja */
+try {
+  const n = backfillAll();
+  if (n) console.log(`Succès rattrapés pour ${n} joueur${n > 1 ? 's' : ''}`);
+} catch (e) { console.error('Rattrapage des succès impossible :', e.message); }
 
 server.listen(PORT, () => {
   console.log(`Port Quiz en écoute sur le port ${PORT} (données : ${DATA_DIR})`);

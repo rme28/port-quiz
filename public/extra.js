@@ -1143,7 +1143,8 @@ function achForm(a) {
           : await api('POST', '/api/achievements', body);
         S.meta.achievements = r.achievements;
         closeModal();
-        toast(editing ? `Succès « ${f.name.trim()} » modifié` : `Succès « ${f.name.trim()} » créé`);
+        const extra = r.granted ? `, débloqué d'office pour ${plural(r.granted, 'joueur')} qui remplissai${r.granted > 1 ? 'ent' : 't'} déjà la condition` : '';
+        toast(`Succès « ${f.name.trim()} » ${editing ? 'modifié' : 'créé'}${extra}`, { long: !!r.granted });
         showAchievements();
       } catch (ex) { $('[data-error]', bg).textContent = ex.message; }
     });
