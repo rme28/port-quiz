@@ -3,3 +3,5 @@ data
 legacy
 node_modules
 *.md
+test
+.github

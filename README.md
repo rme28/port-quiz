@@ -81,6 +81,31 @@ docker run -d -p 3000:3000 -v portquiz-data:/data -e ROOT_PASSWORD=motdepasse po
 
 Le point de contrôle de santé est `/healthz`.
 
+## Tests
+
+```bash
+npm test
+```
+
+Chaque scénario de `test/suites` démarre un serveur neuf sur un port libre, avec une base temporaire et un mot de passe root tiré au hasard. On peut n'en lancer qu'une partie : `npm test -- duel`. GitHub lance la même suite sous Node 22 et 24 à chaque envoi sur `main`.
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `server.js` | Serveur HTTP : en-têtes de sécurité, flux temps réel, aiguillage des routes, arrêt propre |
+| `src/config.js` | Variables d'environnement et constantes du jeu |
+| `src/db.js` | Schéma SQLite, migrations et requêtes préparées |
+| `src/access.js` | Réglages, droits, groupes et appartenances |
+| `src/accounts.js` | Comptes, mots de passe et sessions |
+| `src/realtime.js` | Server-Sent Events et présence en ligne |
+| `src/dates.js`, `src/boards.js`, `src/mastery.js` | Jours du défi, classements, maîtrise des ports |
+| `src/achievements.js` | Succès, attribution et rattrapage |
+| `src/game/` | Règles, moteur de partie, duels et parties en mémoire |
+| `src/http.js` | Réponses JSON, lecture des requêtes, contrôles d'accès |
+| `src/routes/` | Routes de l'API, une par domaine |
+| `src/static.js` | Fichiers du site avec empreinte de version |
+
 ## Données
 
 La liste de ports initiale, avec le palier et l'explication de chaque port, est dans `ports.seed.json`. Elle est chargée au premier démarrage et peut être restaurée depuis l'administration.

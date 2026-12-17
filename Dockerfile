@@ -6,6 +6,7 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 COPY package.json server.js ports.seed.json ./
+COPY src ./src
 COPY public ./public
 
 RUN mkdir -p /data && chown -R node:node /data
