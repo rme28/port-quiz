@@ -924,6 +924,10 @@ function totalOf(game) {
   return game.pool.length;
 }
 
+/* Apres une erreur, la question suivante n'arrive que quand le joueur a fini de lire l'explication.
+   Le chrono est fige pendant ce temps, dans la limite d'une minute. */
+const PAUSE_MAX = 60e3;
+
 function exhausted(game) {
   if (game.mode === 'chrono') return Date.now() > game.deadline;
   if (game.script) return game.answered >= game.script.length;
@@ -943,7 +947,8 @@ function gameState(game) {
     total: totalOf(game),
     level: game.level,
   };
-  if (game.mode === 'chrono') out.remainingMs = Math.max(0, game.deadline - Date.now());
+  if (game.mode === 'chrono') out.remainingMs = Math.max(0, game.deadline - (game.paused || Date.now()));
+  if (game.paused) out.paused = true;
   return out;
 }
 
@@ -1961,6 +1966,7 @@ const routes = {
     const game = ownGame(req, gameId);
     if (!game.perms.hints) throw new HttpError(403, 'Les aides sont désactivées');
     const c = game.current;
+    if (game.paused || !game.pending) throw new HttpError(409, 'Aucune question en cours');
     c.hinted = true;
     game.touchedAt = Date.now();
     if (c.kind === 'type') return { hint: portRange(c.target.port) };
@@ -1978,6 +1984,7 @@ const routes = {
     const now = Date.now();
     game.touchedAt = now;
 
+    if (game.paused || !game.pending) throw new HttpError(409, 'Cette question a déjà reçu une réponse');
     if (game.mode === 'chrono' && now > game.deadline + 1500) {
       return { finished: true, timeUp: true, result: finishGame(game), state: gameState(game) };
     }
@@ -2052,16 +2059,41 @@ const routes = {
       out.state = gameState(game);
       return out;
     }
+    if (!ok) {
+      game.paused = now;
+      out.paused = true;
+      out.state = gameState(game);
+      return out;
+    }
     out.state = gameState(game);
     out.question = buildQuestion(game);
     out.state.total = totalOf(game);
     return out;
   },
 
+  /* Le joueur a lu l'explication de son erreur : question suivante, le chrono repart */
+  'POST /api/game/next': async (req) => {
+    const { gameId } = await readJson(req);
+    const game = ownGame(req, gameId);
+    const now = Date.now();
+    game.touchedAt = now;
+    if (!game.paused) {
+      if (game.pending) return { question: publicQuestion(game), state: { ...gameState(game), total: totalOf(game) } };
+      throw new HttpError(409, 'Aucune question en attente');
+    }
+    if (game.mode === 'chrono') game.deadline += Math.min(now - game.paused, PAUSE_MAX);
+    game.paused = 0;
+    if (exhausted(game)) return { finished: true, result: finishGame(game), state: gameState(game) };
+    const question = buildQuestion(game);
+    const state = gameState(game);
+    state.total = totalOf(game);
+    return { question, state };
+  },
+
   'POST /api/game/finish': async (req) => {
     const { gameId } = await readJson(req);
     const game = ownGame(req, gameId);
-    if (game.mode !== 'chrono' || Date.now() < game.deadline - 1500) throw new HttpError(400, 'La partie n\'est pas terminée');
+    if (game.mode !== 'chrono' || game.paused || Date.now() < game.deadline - 1500) throw new HttpError(400, 'La partie n\'est pas terminée');
     return { finished: true, result: finishGame(game) };
   },
 

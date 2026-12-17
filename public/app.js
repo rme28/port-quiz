@@ -1208,7 +1208,7 @@ function renderGame() {
 function tickClock() {
   const G = S.game;
   if (!G || G.mode !== 'chrono') return;
-  const left = G.deadline - performance.now();
+  const left = G.frozen != null ? G.frozen : G.deadline - performance.now();
   const t = $('[data-timer]');
   const bar = $('[data-bar]');
   if (!t) return;
@@ -1216,7 +1216,8 @@ function tickClock() {
   t.classList.toggle('low', left < 15e3);
   bar.classList.toggle('low', left < 15e3);
   $('i', bar).style.width = `${Math.max(0, Math.min(100, (left / G.chronoTotal) * 100))}%`;
-  if (left <= 0 && !G.finishing && !G.busy) {
+  if (G.frozen != null) t.classList.add('paused'); else t.classList.remove('paused');
+  if (left <= 0 && G.frozen == null && !G.finishing && !G.busy) {
     G.finishing = true;
     clearTimers();
     finishChrono();
@@ -1392,7 +1393,7 @@ function showSheet(kind, title, text, button, extra = '') {
     <div class="sheet-in">
       <div class="sheet-icon">${kind === 'good' ? ICONS.check : ICONS.cross}</div>
       <div class="sheet-text"><b>${esc(title)}</b><span>${esc(text)}</span>${extra}</div>
-      ${button ? `<button class="btn ${kind === 'good' ? 'green' : 'danger'}" data-continue>${esc(button)}</button>` : ''}
+      ${button ? `<button class="btn ${kind === 'good' ? 'green' : 'danger'}" data-continue>${esc(button)}<span class="key-hint">Entrée</span></button>` : ''}
     </div>`;
   void sh.offsetWidth;
   sh.classList.add('show');
@@ -1457,23 +1458,53 @@ async function submitAnswer(answer) {
     let more = '';
     if (r.penaltyMs) more = ` ${r.penaltyMs / 1000} secondes perdues.`;
     if (r.requeued && !r.finished) more = ' Ce port reviendra un peu plus tard.';
+    if (r.paused && chrono) more += ' Chrono en pause pendant que tu lis.';
+    if (r.paused && duel) more += ' Les autres continuent, à toi de voir.';
     showSheet('bad', 'Raté', answerText + more, r.finished ? finishLabel : 'Continuer', whyCard(r.expected));
   }
 
   G.state = r.state;
   if (chrono && r.state.remainingMs != null) G.deadline = performance.now() + r.state.remainingMs;
+  /* Chrono fige tant que l'explication est affichee */
+  G.frozen = r.paused && chrono ? r.state.remainingMs : null;
   updateHud(true);
 
-  const proceed = () => {
+  const proceed = async () => {
     if (S.game !== G || !G.waiting) return;
     G.waiting = null;
-    hideSheet();
     if (r.finished) {
+      hideSheet();
       clearTimers();
       if (duel) return Duel.afterFinish(G, r.result);
       return showResults(r.result);
     }
-    G.q = r.question;
+    let next = r.question ? { question: r.question } : null;
+    if (!next) {
+      try { next = await api('POST', '/api/game/next', { gameId: G.id }); }
+      catch (e) {
+        if (S.game !== G) return;
+        if (e.status === 404) {
+          hideSheet();
+          if (duel && S.duelEnds[G.duel?.id]) return Duel.showEnd(S.duelEnds[G.duel.id]);
+          toastError('Partie expirée');
+          return showLobby();
+        }
+        G.waiting = proceed;
+        return toastError(e.message);
+      }
+      if (S.game !== G) return;
+      if (next.finished) {
+        hideSheet();
+        clearTimers();
+        if (duel) return Duel.afterFinish(G, next.result);
+        return showResults(next.result);
+      }
+      G.state = next.state;
+      G.frozen = null;
+      if (chrono && next.state.remainingMs != null) G.deadline = performance.now() + next.state.remainingMs;
+    }
+    hideSheet();
+    G.q = next.question;
     G.busy = false;
     renderQuestion();
     updateHud(false);
@@ -1481,9 +1512,9 @@ async function submitAnswer(answer) {
   G.waiting = proceed;
   $('[data-continue]')?.addEventListener('click', proceed);
 
-  /* Enchainement automatique, sauf apres une erreur hors chrono et hors duel pour laisser le temps de lire */
-  let auto = r.correct ? (chrono ? 500 : 1000) : (chrono ? 1300 : 0);
-  if (duel) auto = r.correct ? 650 : 1500;
+  /* Enchainement automatique apres une bonne reponse seulement : une erreur attend Entree ou un clic, le temps de lire */
+  let auto = r.correct ? (chrono ? 500 : 1000) : 0;
+  if (duel) auto = r.correct ? 650 : 0;
   if (auto) setTimeout(proceed, auto);
 }
 

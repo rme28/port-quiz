@@ -1231,3 +1231,9 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 @media (max-width: 680px) {
   .duel-dock { right: 12px; left: 12px; bottom: 12px; width: auto; max-width: none; }
 }
+
+/* ---------- Lecture de l'explication apres une erreur ---------- */
+.key-hint { display: none; margin-left: 10px; padding: 1px 7px; border-radius: 6px; font-size: 12px; font-weight: 700; background: rgba(255,255,255,.18); vertical-align: 1px; }
+@media (hover: hover) and (pointer: fine) { .key-hint { display: inline-block; } }
+.timer.paused { opacity: .55; animation: pausedBlink 1.6s ease-in-out infinite; }
+@keyframes pausedBlink { 50% { opacity: .3; } }
