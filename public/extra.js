@@ -1177,11 +1177,11 @@ async function openPlayer(username) {
       <button class="icon-btn" data-close aria-label="Fermer">${ICONS.close}</button>
     </div>
     <div class="my-stats">
-      ${PLAY_MODES.map(m => `<div><b>${d.stats[m] ? fmt(d.stats[m].best) : 0}</b><span>Record ${MODES[m].name}</span></div>`).join('')}
       <div><b>${d.dailyStreak}</b><span>Défis d'affilée</span></div>
       <div><b>${d.duels.wins} sur ${d.duels.played}</b><span>Duels gagnés</span></div>
       <div><b>${d.mastery.mastered} sur ${d.mastery.total}</b><span>Ports maîtrisés</span></div>
     </div>
+    ${recordsTable(d.stats)}
     ${S.config.achievements && all.length ? `
       <div class="label" style="margin-bottom:8px">Succès, ${got.size} sur ${all.length}</div>
       <div class="mini-ach">${all.map(a => `<span class="mini ${got.has(a.code) ? 'on ' + TIERS[a.tier] : ''}" title="${esc(a.name)} : ${esc(a.desc)}">${got.has(a.code) ? glyph(a.icon) : ICONS.lock}</span>`).join('')}</div>` : ''}

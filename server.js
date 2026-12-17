@@ -250,7 +250,7 @@ const q = {
   boardMax: db.prepare(`
     SELECT ${BOARD_COLS}, MAX(s.score) AS score, s.created_at AS at, s.level AS level, COUNT(*) AS games
     FROM scores s JOIN users u ON u.id = s.user_id
-    WHERE s.mode = ? AND s.created_at >= ? AND s.total > 0
+    WHERE s.mode = ? AND s.created_at >= ? AND s.total > 0 AND (? = 0 OR s.level = ?)
     GROUP BY s.user_id`),
   boardSum: db.prepare(`
     SELECT ${BOARD_COLS}, SUM(s.score) AS score, MAX(s.created_at) AS at, 0 AS level, COUNT(*) AS games
@@ -263,6 +263,10 @@ const q = {
     WHERE s.mode = 'daily' AND s.day = ? AND s.total > 0
     GROUP BY s.user_id`),
   bestOf: db.prepare('SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND mode = ? AND created_at >= ? AND total > 0'),
+  bestOfLevel: db.prepare('SELECT MAX(score) AS best FROM scores WHERE user_id = ? AND mode = ? AND level = ? AND total > 0'),
+  userStatsLevel: db.prepare(`
+    SELECT mode, level, MAX(score) AS best, COUNT(*) AS games
+    FROM scores WHERE user_id = ? AND total > 0 AND level > 0 GROUP BY mode, level`),
   userStats: db.prepare(`
     SELECT mode, MAX(score) AS best, COUNT(*) AS games, SUM(correct) AS correct, SUM(total) AS total
     FROM scores WHERE user_id = ? AND total > 0 GROUP BY mode`),
@@ -516,7 +520,8 @@ function playerCard(u, full = false) {
 
 function statsOf(userId) {
   const stats = {};
-  for (const r of q.userStats.all(userId)) stats[r.mode] = r;
+  for (const r of q.userStats.all(userId)) stats[r.mode] = { ...r, levels: {} };
+  for (const r of q.userStatsLevel.all(userId)) if (stats[r.mode]) stats[r.mode].levels[r.level] = { best: r.best, games: r.games };
   return stats;
 }
 
@@ -663,10 +668,11 @@ function inScope(r, scope, viewer) {
   return permsOf(r).appear_global;
 }
 
-function boardRows(mode, period, scope, viewer) {
+/* level : 0 pour tous les paliers confondus, sinon uniquement les parties jouees dans ce palier */
+function boardRows(mode, period, scope, viewer, level = 0) {
   let rows;
   if (mode === 'daily') rows = period === 'day' ? q.boardDay.all(dayKey()) : q.boardSum.all(since(period));
-  else rows = q.boardMax.all(mode, since(period));
+  else rows = q.boardMax.all(mode, since(period), level, level);
   rows = rows.filter(r => inScope(r, scope, viewer));
   rows.sort((a, b) => b.score - a.score || a.at - b.at);
   return rows;
@@ -676,11 +682,16 @@ function pubRow(r) {
   return { username: r.username, avatar: r.avatar, color: r.color, score: r.score, games: r.games, at: r.at, created_at: r.at, level: r.level, teams: shownTeams({ id: r.uid }) };
 }
 
-function rankIn(mode, period, viewer) {
+function rankIn(mode, period, viewer, level = 0) {
   const scope = scopesOf(viewer)[0];
   if (!scope || scope === 'self') return null;
-  const idx = boardRows(mode, period, scope, viewer).findIndex(r => r.uid === viewer.id);
+  const idx = boardRows(mode, period, scope, viewer, level).findIndex(r => r.uid === viewer.id);
   return idx >= 0 ? idx + 1 : null;
+}
+
+function levelParam(url) {
+  const l = Number(url.searchParams.get('level') || 0);
+  return [1, 2, 3].includes(l) ? l : 0;
 }
 
 function canSeeProfile(v, t) {
@@ -748,6 +759,9 @@ const ACHIEVEMENTS = [
   { code: 'master_all', name: 'Encyclopédie', desc: 'Maîtriser tous les ports', icon: 'crown', tier: 3 },
   { code: 'games_50', name: 'Habitué', desc: 'Jouer 50 parties', icon: 'trophy', tier: 2 },
   { code: 'record', name: 'Numéro un', desc: 'Battre le record d\'un mode', icon: 'trophy', tier: 3 },
+  { code: 'score_10k', name: 'Faillot suprême', desc: 'Marquer 10 000 points dans une partie', icon: 'apple', tier: 2 },
+  { code: 'score_20k', name: 'IA originel', desc: 'Marquer 20 000 points dans une partie', icon: 'chip', tier: 3 },
+  { code: 'almost', name: 'Cheh', desc: 'Finir une partie à une seule réponse du sans-faute', icon: 'shame', tier: 2 },
 ];
 const ACH_BY_CODE = new Map(ACHIEVEMENTS.map(a => [a.code, a]));
 
@@ -872,6 +886,11 @@ function checkAchievements(u, game, ctx = {}) {
   if (game.mode === 'review' && q.modeCount.get(u.id, 'review').n >= 10) c.push('review_10');
   if (q.gamesCount.get(u.id).n >= 50) c.push('games_50');
   if (ctx.worldRecord) c.push('record');
+  if (game.score >= 10000) c.push('score_10k');
+  if (game.score >= 20000) c.push('score_20k');
+  /* Toutes les questions posees, une seule ratee : il manquait une reponse pour le 100 % */
+  const total = totalOf(game);
+  if (total && total >= 5 && game.answered >= total && game.correct === game.answered - 1) c.push('almost');
   if (ctx.duelWin) {
     c.push('duel_win');
     if (q.duelStats.get(u.id).wins >= 10) c.push('duel_10');
@@ -1125,17 +1144,21 @@ function finishGame(game, { completed = false } = {}) {
   } else if (game.mode === 'review') {
     q.insertScore.run(u.id, 'review', game.score, game.correct, game.answered, game.bestStreak, duration, now, 0, null);
   } else {
-    const prevBest = q.bestOf.get(u.id, game.mode, 0).best;
-    const prevTop = boardRows(game.mode, 'all', 'global', u)[0];
+    /* Records et rang comptes dans le palier de la partie */
+    const prevBest = q.bestOfLevel.get(u.id, game.mode, game.level).best;
+    const prevTop = boardRows(game.mode, 'all', 'global', u, game.level)[0];
+    const prevOverall = boardRows(game.mode, 'all', 'global', u)[0];
     q.insertScore.run(u.id, game.mode, game.score, game.correct, game.answered, game.bestStreak, duration, now, game.level, null);
+    const counts = game.score > 0 && u.role !== 'isolated' && permsOf(u).appear_global;
     res.personalBest = prevBest === null || game.score > prevBest;
     res.previousBest = prevBest;
-    res.worldRecord = game.score > 0 && u.role !== 'isolated' && permsOf(u).appear_global && (!prevTop || game.score > prevTop.score);
-    res.rank = rankIn(game.mode, 'all', u);
+    res.worldRecord = counts && (!prevTop || game.score > prevTop.score);
+    res.overallRecord = counts && (!prevOverall || game.score > prevOverall.score);
+    res.rank = rankIn(game.mode, 'all', u, game.level);
   }
-  res.unlocked = checkAchievements(u, game, { completed, worldRecord: res.worldRecord });
+  res.unlocked = checkAchievements(u, game, { completed, worldRecord: res.overallRecord });
   const visible = u.role !== 'isolated' && permsOf(u).appear_global;
-  broadcast('scores', visible ? { mode: game.mode, username: u.username, score: game.score, record: res.worldRecord } : {});
+  broadcast('scores', visible ? { mode: game.mode, level: game.level, username: u.username, score: game.score, record: res.worldRecord } : {});
   return res;
 }
 
@@ -1753,26 +1776,28 @@ const routes = {
     const scopes = scopesOf(u);
     const asked = url.searchParams.get('scope');
     const scope = scopes.includes(asked) ? asked : scopes[0];
-    const rows = boardRows(mode, period, scope, u);
+    const level = mode === 'daily' ? 0 : levelParam(url);
+    const rows = boardRows(mode, period, scope, u, level);
     const idx = rows.findIndex(r => r.uid === u.id);
     return {
       rows: rows.slice(0, 20).map(pubRow),
       me: idx >= 0 ? { rank: idx + 1, score: rows[idx].score } : null,
-      scope, scopes, period,
+      scope, scopes, period, level,
       teams: teamCards(u),
     };
   },
 
-  'GET /api/overview': (req) => {
+  'GET /api/overview': (req, res, url) => {
     const u = currentUser(req);
     const base = { ...q.counts.get(), ports: q.ports.all().length };
     if (!u) return { modes: {}, scope: null, ...base };
     const scope = scopesOf(u)[0];
-    const first = (m, p) => { const r = boardRows(m, p, scope, u)[0]; return r ? pubRow(r) : null; };
+    const level = levelParam(url);
+    const first = (m, p) => { const r = boardRows(m, p, scope, u, m === 'daily' ? 0 : level)[0]; return r ? pubRow(r) : null; };
     const modes = {};
     for (const m of ['classic', 'sudden', 'chrono']) modes[m] = { record: first(m, 'all'), week: first(m, 'week') };
     modes.daily = { record: first('daily', 'day'), week: null };
-    return { modes, scope, teams: teamCards(u), ...base };
+    return { modes, scope, level, teams: teamCards(u), ...base };
   },
 
   'GET /api/player': (req, res, url) => {

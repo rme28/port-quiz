@@ -252,7 +252,7 @@ const S = {
   meta: null,
   overview: null,
   view: null,
-  board: { mode: 'classic', period: 'week', scope: null },
+  board: { mode: 'classic', period: 'week', scope: null, level: Number(localStorage.getItem('pq_level')) || 1 },
   level: Number(localStorage.getItem('pq_level')) || 1,
   timers: [],
   game: null,
@@ -494,7 +494,7 @@ function softRefreshLobby() {
   refreshPending = setTimeout(async () => {
     if (S.view !== 'lobby') return;
     try {
-      const [ov] = await Promise.all([api('GET', '/api/overview'), refreshMe()]);
+      const [ov] = await Promise.all([api('GET', overviewUrl()), refreshMe()]);
       S.overview = ov;
       updateLobbyNumbers();
       loadBoard();
@@ -523,7 +523,7 @@ function startEvents() {
   on('scores', d => {
     softRefreshLobby();
     if (d.record && d.username !== S.user?.username && S.view !== 'game' && S.perms.board_global) {
-      toast(`${d.username} établit un nouveau record en ${MODES[d.mode].name} : ${fmt(d.score)}`, { long: true, icon: glyph('trophy') });
+      toast(`${d.username} établit un nouveau record en ${MODES[d.mode].name}${d.level ? ` ${LEVEL_NAMES[d.level]}` : ''} : ${fmt(d.score)}`, { long: true, icon: glyph('trophy') });
     }
   });
   on('players', softRefreshLobby);
@@ -710,9 +710,12 @@ function modeArt(m) {
   return `<div class="mode-icons">${ICONS.stopwatch}</div><div class="mode-art">${ICONS.stopwatch}</div>`;
 }
 
+/* Records de l'accueil : ceux du palier choisi */
+const overviewUrl = () => `/api/overview?level=${S.level || 0}`;
+
 function modeFoot(m) {
   const rec = S.overview?.modes?.[m]?.record;
-  const mine = S.stats?.[m]?.best;
+  const mine = S.stats?.[m]?.levels?.[S.level]?.best;
   if (S.guest) return '<div><span>Mode invité</span><b>Non enregistré</b></div>';
   if (S.scopes[0] === 'self') return `<div><span>Ton meilleur</span><b>${mine != null ? fmt(mine) : 'Aucun'}</b></div>`;
   return `
@@ -724,7 +727,7 @@ async function showLobby() {
   try {
     if (S.guest) await refreshMe();
     else {
-      const [ov, me] = await Promise.all([api('GET', '/api/overview'), refreshMe()]);
+      const [ov, me] = await Promise.all([api('GET', overviewUrl()), refreshMe()]);
       S.overview = ov;
       if (!me) return showAuth();
     }
@@ -873,6 +876,9 @@ function renderLobby() {
           <div class="segmented" data-bmodes>${BOARD_MODES.map(m => `<button data-bmode="${m}">${MODES[m].short}</button>`).join('')}</div>
           <div class="segmented" data-periods></div>
         </div>
+        <div class="segmented small board-levels" data-blevels>
+          ${[0, 1, 2, 3].map(l => `<button data-blevel="${l}">${l ? LEVEL_NAMES[l] : 'Tous'}</button>`).join('')}
+        </div>
       </div>
       <ol class="rows" data-rows></ol>
       <div class="ranking-foot" data-me></div>
@@ -934,6 +940,7 @@ function renderLobby() {
       loadBoard();
     }));
     $$('[data-scope]', el).forEach(b => b.addEventListener('click', () => { S.board.scope = b.dataset.scope; loadBoard(); }));
+    $$('[data-blevel]', el).forEach(b => b.addEventListener('click', () => { S.board.level = Number(b.dataset.blevel); loadBoard(); }));
     $('[data-signup]', el)?.addEventListener('click', () => leaveGuest('register'));
     $$('[data-level]', el).forEach(b => b.addEventListener('click', () => {
       const l = Number(b.dataset.level);
@@ -943,6 +950,13 @@ function renderLobby() {
       $('[data-levels]', el).style.setProperty('--i', l - 1);
       $$('[data-level]', el).forEach(x => x.classList.toggle('on', x === b));
       Sound.tap();
+      /* Le classement et les records suivent le palier choisi */
+      S.board.level = l;
+      if (!guest) {
+        loadBoard();
+        api('GET', overviewUrl()).then(ov => { if (S.level === l) { S.overview = ov; updateLobbyNumbers(); } }).catch(() => {});
+      }
+      updateLobbyNumbers();
     }));
     if (S.daily && $('[data-daily-count]', el)) {
       const tick = () => {
@@ -1021,6 +1035,7 @@ const canOpenProfile = username => !S.guest && (username === S.user.username || 
 
 async function loadBoard() {
   const { mode, scope } = S.board;
+  const level = mode === 'daily' ? 0 : S.board.level || 0;
   const periods = mode === 'daily' ? [['day', "Aujourd'hui"], ['week', '7 jours'], ['all', 'Toujours']] : [['week', '7 jours'], ['all', 'Toujours']];
   if (!periods.some(p => p[0] === S.board.period)) S.board.period = periods[0][0];
   const period = S.board.period;
@@ -1031,20 +1046,25 @@ async function loadBoard() {
   }
   $$('[data-bmode]').forEach(b => b.classList.toggle('on', b.dataset.bmode === mode));
   $$('[data-scope]').forEach(b => b.classList.toggle('on', b.dataset.scope === scope));
+  const lbox = $('[data-blevels]');
+  if (lbox) {
+    lbox.hidden = mode === 'daily';
+    $$('[data-blevel]', lbox).forEach(b => b.classList.toggle('on', Number(b.dataset.blevel) === level));
+  }
   const title = $('[data-rtitle]');
   if (title) title.textContent = scope === 'self' ? 'Mes scores' : teamOfScope(scope) ? 'Classement du groupe' : 'Classement';
   const list = $('[data-rows]');
   if (!list) return;
   try {
-    const r = await api('GET', `/api/leaderboard?mode=${mode}&period=${period}&scope=${scope || ''}`);
-    if (S.board.mode !== mode || S.board.period !== period || S.board.scope !== scope || !list.isConnected) return;
+    const r = await api('GET', `/api/leaderboard?mode=${mode}&period=${period}&scope=${scope || ''}&level=${level}`);
+    if (S.board.mode !== mode || S.board.period !== period || S.board.scope !== scope || (mode !== 'daily' && (S.board.level || 0) !== level) || !list.isConnected) return;
     const sum = mode === 'daily' && period !== 'day';
     list.innerHTML = r.rows.length
       ? r.rows.map((row, i) => `
         <li class="row${row.username === S.user.username ? ' me' : ''}${canOpenProfile(row.username) ? ' clickable' : ''}" data-player="${esc(row.username)}" style="animation-delay:${i * 30}ms">
           <span class="rank">${i + 1}</span>
           ${avatar(row)}
-          <span class="row-name">${esc(row.username)}<small>${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}</small>${row.teams?.length ? `<span class="row-teams">${row.teams.map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('')}</span>` : ''}</span>
+          <span class="row-name">${esc(row.username)}<small>${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level && !level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}</small>${row.teams?.length ? `<span class="row-teams">${row.teams.map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('')}</span>` : ''}</span>
           <span class="row-score">${fmt(row.score)}</span>
         </li>`).join('')
       : `<li class="empty">${ICONS.trophy}<div>Aucun score ${period === 'day' ? "aujourd'hui" : period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>${scope === 'self' ? 'Lance une partie pour commencer.' : 'Sois le premier à t\'inscrire ici.'}</div></li>`;
@@ -1057,7 +1077,7 @@ async function loadBoard() {
     foot.hidden = !!S.user.root;
     foot.innerHTML = r.me
       ? `<span>Ta place</span><span><b>${ordinal(r.me.rank)}</b> avec ${fmt(r.me.score)} points</span>`
-      : `<span>Tu n'es pas encore classé en ${MODES[mode].name}</span>`;
+      : `<span>Tu n'es pas encore classé en ${MODES[mode].name}${level ? ` ${LEVEL_NAMES[level]}` : ''}</span>`;
   } catch {
     list.innerHTML = '<li class="empty">Classement indisponible</li>';
   }
@@ -1080,6 +1100,16 @@ function modal(html, bind, opts = {}) {
   enhanceSelects(bg);
   return bg;
 }
+/* Meilleurs scores par mode et par palier */
+function recordsTable(st) {
+  const cell = (m, l) => { const v = st?.[m]?.levels?.[l]?.best; return v != null ? `<b>${fmt(v)}</b>` : '<i>Aucun</i>'; };
+  return `
+    <table class="rec-table">
+      <thead><tr><th>Records</th>${[1, 2, 3].map(l => `<th><span class="lvl-tag l${l}">${LEVEL_NAMES[l]}</span></th>`).join('')}</tr></thead>
+      <tbody>${PLAY_MODES.map(m => `<tr><th>${MODES[m].name}</th>${[1, 2, 3].map(l => `<td>${cell(m, l)}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table>`;
+}
+
 function closeModal() {
   const bg = $('.modal-bg');
   if (!bg) return;
@@ -1121,8 +1151,8 @@ function openProfile() {
       <div><b>${fmt(games)}</b><span>Parties</span></div>
       <div><b>${pct(correct, answered)} %</b><span>Précision</span></div>
       <div><b>${fmt(correct)}</b><span>Bonnes réponses</span></div>
-      ${PLAY_MODES.map(m => `<div><b>${st[m] ? fmt(st[m].best) : 0}</b><span>Record ${MODES[m].name}</span></div>`).join('')}
     </div>
+    ${recordsTable(st)}
     ${S.user.root ? '' : `<div class="profile-links">
       <button class="btn soft small" data-p-progress>${glyph('chart')} Ma progression</button>
       ${S.config.achievements ? `<button class="btn soft small" data-p-ach>${glyph('medal')} Mes succès</button>` : ''}
@@ -1671,7 +1701,7 @@ function showResults(res) {
   } else if (mode === 'review') {
     badge = `<div class="badge-big purple">${glyph('target')}</div>`;
     title = acc >= 80 ? 'Belle révision !' : 'Révision terminée';
-  } else if (res.worldRecord) { badge = `<div class="badge-big gold">${ICONS.trophy}</div>`; title = 'Nouveau record !'; party = true; }
+  } else if (res.worldRecord) { badge = `<div class="badge-big gold">${ICONS.trophy}</div>`; title = res.level ? `Nouveau record en ${LEVEL_NAMES[res.level]} !` : 'Nouveau record !'; party = true; }
   else if (res.personalBest && res.score > 0) {
     badge = `<div class="badge-big green">${ICONS.star}</div>`;
     title = res.previousBest == null ? 'Premier score enregistré' : 'Record personnel battu !';
@@ -1684,7 +1714,7 @@ function showResults(res) {
   if (res.level) subs.push(`palier ${LEVEL_NAMES[res.level]}`);
   if (res.guest) subs.push('mode invité, score non enregistré');
   if (res.livesBonus) subs.push(`dont ${fmt(res.livesBonus)} points de bonus pour les vies restantes`);
-  if (res.previousBest != null && !res.personalBest) subs.push(`ton record est de ${fmt(res.previousBest)}`);
+  if (res.previousBest != null && !res.personalBest) subs.push(`ton record${res.level ? ` dans ce palier` : ''} est de ${fmt(res.previousBest)}`);
 
   let actions = '<button class="btn soft" data-menu>Accueil</button>';
   if (res.guest && S.config.registration !== false) actions += '<button class="btn soft" data-signup>Créer un compte</button>';

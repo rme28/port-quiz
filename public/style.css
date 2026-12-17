@@ -1274,3 +1274,17 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 .modal.wide { width: min(620px, 100%); overflow-x: hidden; }
 .ach-admin .ach { background: var(--surface-2); padding-right: 84px; }
 .ach-admin .ach-edit-wrap .acts { background: var(--surface-3); top: 50%; transform: translateY(-50%); }
+
+/* ---------- Scores par palier ---------- */
+.board-levels { display: flex; margin-top: 8px; }
+.board-levels button { flex: 1; white-space: nowrap; }
+.rec-table { width: 100%; border-collapse: separate; border-spacing: 0 4px; margin: -4px 0 18px; font-size: 14px; }
+.rec-table th, .rec-table td { padding: 9px 10px; text-align: center; }
+.rec-table thead th { padding-bottom: 4px; font-weight: 600; color: var(--muted); }
+.rec-table thead th:first-child, .rec-table tbody th { text-align: left; }
+.rec-table tbody th { font-weight: 600; color: var(--muted); }
+.rec-table tbody th, .rec-table tbody td { background: var(--bg); }
+.rec-table tbody th { border-radius: 10px 0 0 10px; }
+.rec-table tbody td:last-child { border-radius: 0 10px 10px 0; }
+.rec-table td b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.rec-table td i { font-style: normal; color: var(--faint); font-size: 13px; }
