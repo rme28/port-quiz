@@ -17,7 +17,8 @@ self.addEventListener('activate', event => {
 });
 
 /* Fichier versionne (?v=...) : garde seulement si le serveur l'annonce immuable, c'est-a-dire de sa version courante.
-   L'ancienne version du meme fichier est retiree au passage. */
+   Tous les fichiers partagent la meme version : les entrees d'une autre version (fichiers modifies, renommes ou
+   supprimes) sont retirees au passage. */
 async function versioned(request) {
   const cache = await caches.open(CACHE);
   const hit = await cache.match(request);
@@ -25,10 +26,10 @@ async function versioned(request) {
   const response = await fetch(request);
   if (response.ok && (response.headers.get('cache-control') || '').includes('immutable')) {
     await cache.put(request, response.clone());
-    const url = new URL(request.url);
+    const version = new URL(request.url).searchParams.get('v');
     for (const old of await cache.keys()) {
-      const o = new URL(old.url);
-      if (o.pathname === url.pathname && o.search !== url.search) await cache.delete(old);
+      const v = new URL(old.url).searchParams.get('v');
+      if (v && v !== version) await cache.delete(old);
     }
   }
   return response;

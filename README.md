@@ -107,6 +107,11 @@ Chaque scénario de `test/suites` démarre un serveur neuf sur un port libre, av
 | `src/http.js` | Réponses JSON, lecture des requêtes, contrôles d'accès |
 | `src/routes/` | Routes de l'API, une par domaine |
 | `src/static.js` | Fichiers du site avec empreinte de version |
+| `public/js/` | Client, un fichier par rôle : outils communs, connexion, accueil, réglages, partie, ports, duels, progression, administration, démarrage |
+| `public/css/` | Styles par écran : socle commun, connexion, accueil, partie, duels, profil et progression, administration |
+| `public/sw.js` | Service worker : fichiers versionnés et page hors connexion |
+
+Les scripts de `public/js` sont des scripts classiques qui partagent la portée globale : leur ordre de chargement est celui de `index.html`. Le serveur calcule l'empreinte de version à partir des fichiers listés dans `index.html`, sans autre liste à tenir à jour.
 
 ## Données
 

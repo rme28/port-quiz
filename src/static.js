@@ -19,16 +19,18 @@ const MIME = {
   '.png': 'image/png',
 };
 
-/* index.html est servi avec une empreinte des fichiers pour forcer la mise a jour du cache */
-const ASSETS = ['style.css', 'app.js', 'extra.js', 'avatars.js'];
+/* index.html est servi avec une empreinte de ses feuilles de style et scripts, pour forcer la mise a jour du cache.
+   La liste vient de index.html lui-meme : un fichier ajoute ou retire y est pris en compte sans autre reglage. */
+const INDEX_SRC = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+const ASSET_TAG = /(href|src)="\/([\w/-]+\.(?:css|js))"/g;
+const ASSETS = [...INDEX_SRC.matchAll(ASSET_TAG)].map(m => m[2]);
 /* Changer ASSET_EPOCH force un nouveau nom de fichier chez tous les visiteurs et dans les caches intermediaires */
 const ASSET_EPOCH = 2;
 const ASSET_VERSION = crypto.createHash('sha1')
   .update(String(ASSET_EPOCH))
   .update(ASSETS.map(f => fs.readFileSync(path.join(PUBLIC_DIR, f))).join(''))
   .digest('hex').slice(0, 10);
-const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-  .replace(/(href|src)="\/(style\.css|app\.js|extra\.js|avatars\.js)"/g, `$1="/$2?v=${ASSET_VERSION}"`);
+const INDEX_HTML = INDEX_SRC.replace(ASSET_TAG, `$1="/$2?v=${ASSET_VERSION}"`);
 
 function serveStatic(req, res, url) {
   let rel;
