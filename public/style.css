@@ -1202,3 +1202,32 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 .duel-lvl { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 2px 0 10px; font-size: 14px; font-weight: 700; color: var(--muted); }
 .room-host h2 .lvl-tag { margin-left: 6px; vertical-align: 3px; }
 .duel-levels .level-switch { background: var(--bg); }
+
+/* ---------- Invitation de duel en bas a droite, sur tous les ecrans ---------- */
+.rp.late, .rp.left { opacity: .4; }
+.rp.late .avatar, .rp.left .avatar { filter: grayscale(1); }
+.rp.out small, .rp.late small, .rp.left small { color: #ff9a9d; }
+.duel-dock { position: fixed; right: 20px; bottom: 20px; z-index: 90; width: 340px; max-width: calc(100vw - 24px); padding: 16px 16px 14px; border-radius: 18px; background: var(--surface-2, #20262d); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(0,0,0,.5); animation: dockIn .45s var(--spring) both; }
+.duel-dock[data-mode="invite"] { border-color: rgba(47,174,102,.5); }
+.duel-dock.leaving { animation: dockOut .22s var(--ease) both; }
+.dd-head { display: flex; align-items: center; gap: 12px; }
+.dd-head .call-ring { flex: none; }
+.dd-title { min-width: 0; }
+.dd-title b { display: block; font-size: 16px; font-weight: 800; line-height: 1.25; }
+.dd-title small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 1.35; }
+.dd-stack { margin: 12px 0 0; }
+.dd-players { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.dd-p { position: relative; border-radius: 50%; transition: opacity .3s, filter .3s; }
+.dd-p::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--surface-2, #20262d); background: var(--faint); }
+.dd-p.in::after { background: var(--green); }
+.dd-p.pending .avatar { animation: breathe 1.6s ease-in-out infinite; }
+.dd-p.out, .dd-p.late, .dd-p.left { opacity: .4; filter: grayscale(1); }
+.dd-warn { margin: 10px 0 0; font-size: 13px; color: #f5c95e; }
+.duel-dock .call-timer { margin: 12px 0 12px; height: 5px; }
+.dd-acts { display: flex; gap: 8px; justify-content: flex-end; }
+.dd-acts .btn { flex: 1; }
+@keyframes dockIn { from { opacity: 0; transform: translateY(24px) scale(.96); } }
+@keyframes dockOut { to { opacity: 0; transform: translateY(16px) scale(.97); } }
+@media (max-width: 680px) {
+  .duel-dock { right: 12px; left: 12px; bottom: 12px; width: auto; max-width: none; }
+}

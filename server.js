@@ -700,9 +700,10 @@ function masteryOf(userId) {
 
 const ACHIEVEMENTS = [
   { code: 'first_game', name: 'Premier pas', desc: 'Terminer une première partie', icon: 'flag', tier: 1 },
-  { code: 'streak_10', name: 'Bien lancé', desc: 'Enchaîner 10 bonnes réponses', icon: 'flame', tier: 1 },
+  { code: 'streak_10', name: 'Faillot', desc: 'Enchaîner 10 bonnes réponses', icon: 'apple', tier: 1 },
   { code: 'streak_25', name: 'Inarrêtable', desc: 'Enchaîner 25 bonnes réponses', icon: 'flame', tier: 3 },
   { code: 'miss_5', name: 'Gros looser', desc: 'Enchaîner 5 erreurs dans une partie', icon: 'slump', tier: 1 },
+  { code: 'miss_10', name: 'C\'est honteux !', desc: 'Enchaîner 10 erreurs dans une partie', icon: 'shame', tier: 2 },
   { code: 'flawless', name: 'Sans une égratignure', desc: 'Finir une partie Classique sans perdre de vie', icon: 'heart', tier: 2 },
   { code: 'sudden_clear', name: 'Funambule', desc: 'Aller au bout d\'une Mort subite', icon: 'skull', tier: 3 },
   { code: 'chrono_30', name: 'Contre la montre', desc: '30 bonnes réponses dans une partie Chrono', icon: 'stopwatch', tier: 2 },
@@ -739,6 +740,7 @@ function checkAchievements(u, game, ctx = {}) {
   if (game.bestStreak >= 25) c.push('streak_25');
   if (game.fast >= 10) c.push('lightning');
   if (game.worstMiss >= 5) c.push('miss_5');
+  if (game.worstMiss >= 10) c.push('miss_10');
   if (game.mode === 'classic' && ctx.completed && game.lives === game.maxLives) c.push('flawless');
   if (game.mode === 'classic' && ctx.completed && game.level === 3) c.push('expert');
   if (game.mode === 'sudden' && ctx.completed) c.push('sudden_clear');
@@ -1040,7 +1042,26 @@ const rooms = new Map();
 const duelsLive = new Map();
 const DUEL_MAX_MS = 5 * 60e3;
 const ROOM_MAX = 20;
-const INVITE_MS = 30e3;
+const INVITE_MS = 45e3;
+/* Quand quelqu'un manque, l'hote a ce temps pour decider : lancer sans lui, le relancer ou annuler */
+const DECIDE_MS = 60e3;
+
+function armRoom(room, ms, fn) {
+  clearTimeout(room.timer);
+  room.expires = Date.now() + ms;
+  room.timer = setTimeout(fn, ms);
+  room.timer.unref();
+}
+
+/* Fin du temps de reponse : les invites muets passent absents, sans lancer la partie a leur place */
+function expireInvites(room) {
+  for (const [uid, state] of room.slots) {
+    if (state !== 'pending') continue;
+    room.slots.set(uid, 'late');
+    sendTo(uid, 'duel-cancel', { id: room.id, reason: 'expired' });
+  }
+  checkRoom(room);
+}
 
 /* Palier ouvert a un joueur selon les droits de ses groupes */
 const levelOpen = (perms, l) => l === 1 || (l === 2 && !!perms.level_2) || (l === 3 && !!perms.level_2 && !!perms.level_3);
@@ -1065,6 +1086,7 @@ function roomView(room) {
     id: room.id,
     host: room.cards.get(room.hostId),
     level: room.level,
+    phase: room.phase || 'invite',
     players: [...room.slots].map(([uid, state]) => ({ ...room.cards.get(uid), state })),
     expiresIn: Math.max(0, room.expires - Date.now()),
   };
@@ -1080,7 +1102,7 @@ function closeRoom(room, reason) {
   if (!rooms.has(room.id)) return;
   rooms.delete(room.id);
   clearTimeout(room.timer);
-  for (const [uid, state] of room.slots) if (state !== 'out') sendTo(uid, 'duel-cancel', { id: room.id, reason });
+  for (const [uid, state] of room.slots) if (state === 'pending' || state === 'in') sendTo(uid, 'duel-cancel', { id: room.id, reason });
   if (reason !== 'host') sendTo(room.hostId, 'duel-closed', { id: room.id, reason });
 }
 
@@ -1089,7 +1111,7 @@ function leaveRooms(userId, except) {
     if (room.id === except) continue;
     if (room.hostId === userId) closeRoom(room, 'host');
     else if (room.slots.get(userId) === 'in') {
-      room.slots.set(userId, 'out');
+      room.slots.set(userId, 'left');
       checkRoom(room);
     }
   }
@@ -1099,8 +1121,14 @@ function checkRoom(room) {
   if (!rooms.has(room.id)) return;
   const states = [...room.slots.values()];
   if (states.includes('pending')) return roomPush(room);
-  if (states.includes('in')) return launchRoom(room);
-  closeRoom(room, 'declined');
+  /* Lancement automatique seulement si tout le monde a accepte */
+  if (states.every(s => s === 'in')) return launchRoom(room);
+  if (!states.includes('in')) return closeRoom(room, 'declined');
+  if (room.phase !== 'decide') {
+    room.phase = 'decide';
+    armRoom(room, DECIDE_MS, () => closeRoom(room, 'undecided'));
+  }
+  roomPush(room);
 }
 
 function launchRoom(room) {
@@ -1642,20 +1670,36 @@ const routes = {
       slots: new Map(targets.map(t => [t.id, 'pending'])),
       cards: new Map([u, ...targets].map(x => [x.id, card(x)])),
       level,
-      expires: Date.now() + INVITE_MS,
+      phase: 'invite',
     };
     rooms.set(room.id, room);
-    room.timer = setTimeout(() => {
-      for (const [uid, state] of room.slots) {
-        if (state !== 'pending') continue;
-        room.slots.set(uid, 'out');
-        sendTo(uid, 'duel-cancel', { id: room.id, reason: 'expired' });
-      }
-      checkRoom(room);
-    }, INVITE_MS);
-    room.timer.unref();
+    armRoom(room, INVITE_MS, () => expireInvites(room));
     const view = roomView(room);
     for (const t of targets) sendTo(t.id, 'duel-invite', { ...view, from: card(u), teams: shownTeams(u), expiresIn: INVITE_MS });
+    return view;
+  },
+
+  /* L'hote renvoie l'invitation a ceux qui ont refuse, laisse passer le delai ou quitte la salle */
+  'POST /api/duel/reinvite': async (req) => {
+    const u = requireUser(req);
+    const { id } = await readJson(req);
+    const room = rooms.get(String(id || ''));
+    if (!room || room.hostId !== u.id) throw new HttpError(404, 'Cette salle n\'existe plus');
+    const online = onlineIds();
+    const again = [];
+    for (const [uid, state] of room.slots) {
+      if (state === 'in' || state === 'pending') continue;
+      const t = q.userById.get(uid);
+      if (!t || !online.has(uid) || activeGameOf(uid) || !canDuel(u, t) || !levelOpen(permsOf(t), room.level)) continue;
+      room.slots.set(uid, 'pending');
+      again.push(uid);
+    }
+    if (!again.length) throw new HttpError(409, 'Aucun absent n\'est disponible pour le moment');
+    room.phase = 'invite';
+    armRoom(room, INVITE_MS, () => expireInvites(room));
+    const view = roomView(room);
+    for (const uid of again) sendTo(uid, 'duel-invite', { ...view, from: room.cards.get(u.id), teams: shownTeams(u), expiresIn: INVITE_MS });
+    roomPush(room);
     return view;
   },
 
@@ -1667,7 +1711,7 @@ const routes = {
     if (!room) return { ok: true };
     if (room.hostId === u.id) closeRoom(room, 'host');
     else if (room.slots.get(u.id) === 'in') {
-      room.slots.set(u.id, 'out');
+      room.slots.set(u.id, 'left');
       checkRoom(room);
     }
     return { ok: true };
@@ -1693,10 +1737,13 @@ const routes = {
   /* L'hote lance la partie sans attendre les retardataires */
   'POST /api/duel/launch': async (req) => {
     const u = requireUser(req);
-    const { id } = await readJson(req);
+    const { id, force } = await readJson(req);
     const room = rooms.get(String(id || ''));
     if (!room || room.hostId !== u.id) throw new HttpError(404, 'Cette salle n\'existe plus');
     if (![...room.slots.values()].includes('in')) throw new HttpError(400, 'Personne n\'a encore accepté');
+    /* Lancer sans tout le monde doit etre confirme, pour ne laisser personne de cote par erreur */
+    const missing = [...room.slots].filter(([, s]) => s !== 'in').map(([uid]) => room.cards.get(uid).username);
+    if (missing.length && !force) throw new HttpError(409, `Il manque ${missing.join(', ')}. Confirme pour lancer sans ${missing.length > 1 ? 'eux' : 'cette personne'}.`);
     launchRoom(room);
     return { ok: true };
   },

@@ -9,7 +9,26 @@ const CANCEL_TEXT = {
   expired: 'Le défi a expiré',
   started: 'La partie a commencé sans toi',
   empty: 'Plus assez de joueurs en ligne, la salle est fermée',
+  undecided: 'L\'hôte n\'a pas lancé la partie',
 };
+
+const SLOT_LABEL = { pending: 'Attend', in: 'Prêt', out: 'Refusé', late: 'Pas répondu', left: 'Parti' };
+
+/* Titre de l'onglet qui clignote tant qu'une invitation attend et que la page est en arriere-plan */
+let attentionTimer = null;
+const baseTitle = document.title;
+function attention(text) {
+  stopAttention();
+  if (!document.hidden) return;
+  let on = false;
+  attentionTimer = setInterval(() => { on = !on; document.title = on ? text : baseTitle; }, 1000);
+}
+function stopAttention() {
+  clearInterval(attentionTimer);
+  attentionTimer = null;
+  document.title = baseTitle;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) stopAttention(); });
 
 const Duel = {
   room: null,
@@ -42,16 +61,18 @@ const Duel = {
     try {
       const view = await api('POST', '/api/duel/invite', { usernames: list, level });
       this.hosting = true;
+      this.incoming = null;
       this.room = view;
+      this.dock();
       this.roomModal();
     } catch (e) { toastError(e.message); }
   },
 
-  /* ---- Salle d'attente, cote hote ou cote invite qui a accepte */
+  /* ---- Salle d'attente cote hote : fenetre verrouillee, seul le bouton Annuler la ferme */
 
   roomModal() {
     const r = this.room;
-    const solo = this.hosting && r.players.length === 1;
+    const solo = r.players.length === 1;
     const html = solo
       ? `<div class="duel-call">
           <div class="call-faces">
@@ -60,87 +81,126 @@ const Duel = {
             <span class="call-ring">${avatar(r.players[0], 72)}</span>
           </div>
           <h2>Défi envoyé</h2>
-          <p>En attente de la réponse de <b>${esc(r.players[0].username)}</b></p>
+          <p data-room-sub></p>
           ${duelLevelTag(r.level, true)}
           <div class="call-timer"><i data-ctimer></i></div>
-          <button class="btn soft block" data-cancel>Annuler le défi</button>
+          <div class="modal-actions spread" data-room-acts></div>
         </div>`
       : `<div class="duel-call room">
           <div class="room-host">
             <span class="call-ring">${avatar(r.host, 64)}</span>
             <div>
-              <h2>${this.hosting ? 'Salle de duel' : `Salle de ${esc(r.host.username)}`} ${duelLevelTag(r.level)}</h2>
+              <h2>Salle de duel ${duelLevelTag(r.level)}</h2>
               <p data-room-sub></p>
             </div>
           </div>
           <div class="room-grid" data-room-grid></div>
           <div class="call-timer"><i data-ctimer></i></div>
-          <div class="modal-actions spread">
-            <button class="btn soft" data-cancel>${this.hosting ? 'Annuler' : 'Quitter la salle'}</button>
-            ${this.hosting ? `<button class="btn green" data-launch disabled>${glyph('swords')} <span>Lancer</span></button>` : ''}
-          </div>
+          <div class="modal-actions spread" data-room-acts></div>
         </div>`;
-    const bg = modal(html, b => {
-      $('[data-cancel]', b).addEventListener('click', () => closeModal());
-      $('[data-launch]', b)?.addEventListener('click', async e => {
-        e.currentTarget.disabled = true;
-        try { await api('POST', '/api/duel/launch', { id: r.id }); }
-        catch (err) { toastError(err.message); this.paintRoom(); }
-      });
-    }, { cls: solo ? 'narrow' : 'room-modal' });
-    $('[data-ctimer]', bg).style.animationDuration = `${r.expiresIn}ms`;
+    const bg = modal(html, null, { cls: solo ? 'narrow' : 'room-modal', locked: true });
     bg.onClosed = () => {
       if (this.room && this.room.id === r.id) {
         api('POST', '/api/duel/cancel', { id: r.id }).catch(() => {});
         this.room = null;
       }
     };
+    this.timerKey = null;
     this.paintRoom();
+  },
+
+  /* Barre de temps : relancee seulement quand l'echeance change (nouvelle phase, relance) */
+  paintTimer(scope, r) {
+    const bar = $('[data-ctimer]', scope);
+    if (!bar) return;
+    const end = Date.now() + r.expiresIn;
+    const key = `${r.id}:${r.phase}`;
+    if (this.timerKey && this.timerKey.key === key && Math.abs(this.timerKey.end - end) < 2000) return;
+    this.timerKey = { key, end };
+    bar.style.animation = 'none';
+    void bar.offsetWidth;
+    bar.style.animation = '';
+    bar.style.animationDuration = `${r.expiresIn}ms`;
   },
 
   paintRoom() {
     const r = this.room;
-    const grid = $('[data-room-grid]');
-    if (!r || !grid) return;
+    const bg = $('.modal-bg');
+    if (!r || !bg || !$('[data-room-acts]', bg)) return;
     const count = s => r.players.filter(p => p.state === s).length;
-    const label = { pending: 'Attend', in: 'Prêt', out: 'Absent' };
-    const known = new Map($$('[data-rp]', grid).map(el => [el.dataset.rp, el]));
-    r.players.forEach((p, i) => {
-      let el = known.get(p.username);
-      if (!el) {
-        el = document.createElement('div');
-        el.dataset.rp = p.username;
-        el.style.animationDelay = `${i * 35}ms`;
-        el.innerHTML = `${avatar(p, 48)}<b>${esc(p.username)}</b><small></small><i class="rp-tick">${ICONS.tick}</i>`;
-        grid.append(el);
-      }
-      if (el.dataset.state && el.dataset.state !== p.state) {
-        el.classList.remove('flip');
-        void el.offsetWidth;
-        el.classList.add('flip');
-      }
-      el.dataset.state = p.state;
-      el.className = `rp ${p.state}${el.classList.contains('flip') ? ' flip' : ''}`;
-      $('small', el).textContent = label[p.state];
-    });
+    const missing = r.players.filter(p => p.state !== 'in');
     const ready = count('in');
-    const sub = $('[data-room-sub]');
-    if (sub) {
+    const grid = $('[data-room-grid]', bg);
+    if (grid) {
+      const known = new Map($$('[data-rp]', grid).map(el => [el.dataset.rp, el]));
+      r.players.forEach((p, i) => {
+        let el = known.get(p.username);
+        if (!el) {
+          el = document.createElement('div');
+          el.dataset.rp = p.username;
+          el.style.animationDelay = `${i * 35}ms`;
+          el.innerHTML = `${avatar(p, 48)}<b>${esc(p.username)}</b><small></small><i class="rp-tick">${ICONS.tick}</i>`;
+          grid.append(el);
+        }
+        if (el.dataset.state && el.dataset.state !== p.state) {
+          el.classList.remove('flip');
+          void el.offsetWidth;
+          el.classList.add('flip');
+        }
+        el.dataset.state = p.state;
+        el.className = `rp ${p.state}${el.classList.contains('flip') ? ' flip' : ''}`;
+        $('small', el).textContent = SLOT_LABEL[p.state];
+      });
+    }
+    const names = list => list.map(p => p.username).join(', ');
+    const sub = $('[data-room-sub]', bg);
+    if (r.players.length === 1) {
+      const p = r.players[0];
+      sub.innerHTML = r.phase === 'decide' || p.state !== 'pending'
+        ? `<b>${esc(p.username)}</b> ${p.state === 'late' ? 'n\'a pas répondu à temps' : 'a refusé'}`
+        : `En attente de la réponse de <b>${esc(p.username)}</b>`;
+    } else if (r.phase === 'decide') {
+      sub.innerHTML = `Il manque <b>${esc(names(missing))}</b>. Lance sans ${missing.length > 1 ? 'eux' : 'cette personne'}, relance ou annule.`;
+    } else {
       sub.textContent = count('pending')
-        ? `${ready} sur ${r.players.length} ${ready > 1 ? 'ont' : 'a'} accepté, la partie démarre dès que tout le monde a répondu`
-        : 'Tout le monde a répondu, lancement';
+        ? `${ready} sur ${r.players.length} ${ready > 1 ? 'ont' : 'a'} accepté. La partie démarre toute seule quand tout le monde a accepté.`
+        : 'Tout le monde a accepté, lancement';
     }
-    const go = $('[data-launch]');
-    if (go) {
-      go.disabled = !ready;
-      $('span', go).textContent = ready ? `Lancer à ${ready + 1}` : 'Lancer';
-    }
+    const canRetry = r.players.some(p => ['out', 'late', 'left'].includes(p.state));
+    const acts = $('[data-room-acts]', bg);
+    acts.innerHTML = `
+      <button class="btn soft" data-cancel>Annuler</button>
+      ${canRetry ? `<button class="btn soft" data-retry>${glyph('swords')} Relancer ${missing.length - count('pending') > 1 ? 'les absents' : esc(r.players.find(p => ['out', 'late', 'left'].includes(p.state)).username)}</button>` : ''}
+      ${r.players.length > 1 || ready ? `<button class="btn green" data-launch ${ready ? '' : 'disabled'}>${glyph('swords')} <span>${ready ? `Lancer à ${ready + 1}` : 'Lancer'}</span></button>` : ''}`;
+    $('[data-cancel]', acts).addEventListener('click', () => closeModal());
+    $('[data-retry]', acts)?.addEventListener('click', async e => {
+      e.currentTarget.disabled = true;
+      try { this.room = await api('POST', '/api/duel/reinvite', { id: r.id }); this.paintRoom(); }
+      catch (err) { toastError(err.message); this.paintRoom(); }
+    });
+    const go = $('[data-launch]', acts);
+    go?.addEventListener('click', async () => {
+      /* Lancer alors que quelqu'un manque demande un second clic, pour ne laisser personne de cote par erreur */
+      const force = missing.length > 0;
+      if (force && !go.dataset.armed) {
+        go.dataset.armed = '1';
+        go.classList.replace('green', 'danger');
+        $('span', go).textContent = `Confirmer sans ${missing.length > 1 ? plural(missing.length, 'joueur') : missing[0].username}`;
+        setTimeout(() => { if (go.isConnected && go.dataset.armed) this.paintRoom(); }, 4000);
+        return;
+      }
+      go.disabled = true;
+      try { await api('POST', '/api/duel/launch', { id: r.id, force }); }
+      catch (err) { toastError(err.message); this.paintRoom(); }
+    });
+    this.paintTimer(bg, r);
   },
 
   onRoom(view) {
     if (!this.room || this.room.id !== view.id) return;
     this.room = view;
-    this.paintRoom();
+    if (this.hosting) this.paintRoom();
+    else this.dock();
   },
 
   onClosed(d) {
@@ -152,68 +212,128 @@ const Duel = {
     if (bg) { bg.onClosed = null; closeModal(); }
     const text = d.reason === 'declined'
       ? (solo ? `${name} n'a pas accepté le duel` : 'Personne n\'a accepté le défi')
-      : CANCEL_TEXT[d.reason] || 'La salle est fermée';
+      : d.reason === 'undecided' ? 'Salle fermée, la partie n\'a pas été lancée' : CANCEL_TEXT[d.reason] || 'La salle est fermée';
     toast(text, { icon: glyph('swords') });
   },
 
-  /* ---- Invitation recue */
+  /* ---- Cote invite : carte fixe en bas a droite, presente sur tous les ecrans */
 
   onInvite(d) {
-    if (S.game || S.view === 'duel-intro') return;
-    if (this.room) return;
+    if (S.view === 'duel-intro' || (S.game && S.game.mode === 'duel')) return;
+    if (this.room && this.room.id !== d.id) return;
+    if (this.room && this.room.id === d.id) this.room = null;
     this.incoming = d;
     Sound.ring();
-    const others = d.players.filter(p => p.username !== S.user.username);
-    const many = others.length > 0;
-    const bg = modal(`
-      <div class="duel-call incoming">
-        <div class="call-faces single"><span class="call-ring big">${avatar(d.from, 96)}</span></div>
-        <h2>${esc(d.from.username)} ${many ? 'lance un duel' : 'te défie !'}</h2>
-        ${many ? `<div class="invite-stack">${avatarStack(others, 7)}<span>${plural(d.players.length + 1, 'joueur')} dans la salle</span></div>` : ''}
-        ${duelLevelTag(d.level, true)}
-        <p>${d.teams?.length ? `${esc(d.teams.map(t => t.name).join(', '))}. ` : ''}Mêmes questions au même moment, le meilleur score l'emporte.</p>
-        <div class="call-timer"><i data-ctimer></i></div>
-        <div class="modal-actions spread">
-          <button class="btn soft" data-no>Refuser</button>
-          <button class="btn green" data-yes>${glyph('swords')} Accepter</button>
+    this.dock();
+    attention(`${d.from.username} te défie`);
+  },
+
+  async answer(accept) {
+    const inv = this.incoming;
+    if (!inv) return;
+    this.incoming = null;
+    if (!accept) {
+      this.dock();
+      api('POST', '/api/duel/respond', { id: inv.id, accept: false }).catch(() => {});
+      return;
+    }
+    try {
+      const r = await api('POST', '/api/duel/respond', { id: inv.id, accept: true });
+      if (r.id && S.view !== 'duel-intro') {
+        this.hosting = false;
+        this.room = r;
+      }
+    } catch (e) { toastError(e.message); }
+    this.dock();
+  },
+
+  leaveRoom() {
+    const r = this.room;
+    if (!r) return;
+    this.room = null;
+    this.dock();
+    api('POST', '/api/duel/cancel', { id: r.id }).catch(() => {});
+  },
+
+  /* Dessine la carte selon l'etat : invitation recue, salle rejointe, ou rien */
+  dock() {
+    let el = $('#duel-dock');
+    const inv = this.incoming;
+    const room = !this.hosting ? this.room : null;
+    if (!inv && !room) {
+      stopAttention();
+      if (el) { el.classList.add('leaving'); setTimeout(() => el.remove(), 220); el.id = ''; }
+      this.timerKey = null;
+      return;
+    }
+    if (!el) {
+      el = document.createElement('aside');
+      el.id = 'duel-dock';
+      el.className = 'duel-dock';
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('aria-live', 'polite');
+      document.body.append(el);
+    }
+    const busy = S.game && S.game.mode !== 'duel'
+      ? '<p class="dd-warn">Ta partie en cours s\'arrêtera au lancement du duel.</p>' : '';
+    if (inv) {
+      const others = inv.players.filter(p => p.username !== S.user.username);
+      el.dataset.mode = 'invite';
+      el.innerHTML = `
+        <div class="dd-head">
+          <span class="call-ring">${avatar(inv.from, 46)}</span>
+          <div class="dd-title">
+            <b>${esc(inv.from.username)} ${others.length ? 'lance un duel' : 'te défie !'}</b>
+            <small>${others.length ? `${plural(inv.players.length + 1, 'joueur')}, ` : ''}palier ${LEVEL_NAMES[inv.level] || 'Confirmé'} ${multText(LEVEL_MULT[inv.level] || 1.5)}</small>
+          </div>
         </div>
-      </div>`, b => {
-      $('[data-no]', b).addEventListener('click', () => closeModal());
-      $('[data-yes]', b).addEventListener('click', async () => {
-        const inv = this.incoming;
-        this.incoming = null;
-        bg.onClosed = null;
-        $('[data-yes]', b).disabled = true;
-        try {
-          const r = await api('POST', '/api/duel/respond', { id: inv.id, accept: true });
-          if (r.id && S.view !== 'duel-intro' && !S.game) {
-            this.hosting = false;
-            this.room = r;
-            this.roomModal();
-          }
-        } catch (e) { closeModal(); toastError(e.message); }
-      });
-    }, { cls: 'narrow' });
-    $('[data-ctimer]', bg).style.animationDuration = `${d.expiresIn}ms`;
-    bg.onClosed = () => {
-      const inv = this.incoming;
-      this.incoming = null;
-      if (inv && inv.id === d.id) api('POST', '/api/duel/respond', { id: inv.id, accept: false }).catch(() => {});
-    };
-    setTimeout(() => {
-      if (this.incoming?.id === d.id) { this.incoming = null; bg.onClosed = null; if (bg.isConnected) closeModal(); }
-    }, d.expiresIn);
+        ${others.length ? `<div class="dd-stack">${avatarStack(others, 7)}</div>` : ''}
+        ${busy}
+        <div class="call-timer"><i data-ctimer></i></div>
+        <div class="dd-acts">
+          <button class="btn soft small" data-dd-no>Refuser</button>
+          <button class="btn green small" data-dd-yes>${glyph('swords')} Accepter</button>
+        </div>`;
+      $('[data-dd-no]', el).addEventListener('click', () => this.answer(false));
+      $('[data-dd-yes]', el).addEventListener('click', e => { e.currentTarget.disabled = true; this.answer(true); });
+      this.timerKey = null;
+      this.paintTimer(el, { id: inv.id, phase: 'invite', expiresIn: inv.expiresIn });
+      return;
+    }
+    stopAttention();
+    const ready = room.players.filter(p => p.state === 'in').length;
+    const sub = room.phase === 'decide'
+      ? `Il manque du monde, ${esc(room.host.username)} décide de lancer ou non`
+      : `Prêt. ${ready} sur ${room.players.length} invités ${ready > 1 ? 'ont' : 'a'} accepté`;
+    el.dataset.mode = 'room';
+    el.innerHTML = `
+      <div class="dd-head">
+        <span class="call-ring">${avatar(room.host, 46)}</span>
+        <div class="dd-title">
+          <b>Salle de ${esc(room.host.username)} ${duelLevelTag(room.level)}</b>
+          <small>${sub}</small>
+        </div>
+      </div>
+      <div class="dd-players">${room.players.map(p => `<span class="dd-p ${p.state}" title="${esc(p.username)} : ${SLOT_LABEL[p.state]}">${avatar(p, 30)}</span>`).join('')}</div>
+      ${busy}
+      <div class="call-timer"><i data-ctimer></i></div>
+      <div class="dd-acts"><button class="btn soft small" data-dd-leave>Quitter la salle</button></div>`;
+    $('[data-dd-leave]', el).addEventListener('click', () => this.leaveRoom());
+    this.paintTimer(el, room);
   },
 
   onCancel(d) {
     const wasIncoming = this.incoming?.id === d.id;
     const wasRoom = this.room?.id === d.id;
     if (!wasIncoming && !wasRoom) return;
-    this.incoming = null;
+    const from = this.incoming?.from?.username || this.room?.host?.username;
+    if (wasIncoming) this.incoming = null;
     if (wasRoom) this.room = null;
-    const bg = $('.modal-bg');
-    if (bg) { bg.onClosed = null; closeModal(); }
-    if (d.reason !== 'expired' || wasRoom) toast(CANCEL_TEXT[d.reason] || CANCEL_TEXT.host, { icon: glyph('swords') });
+    this.dock();
+    const text = d.reason === 'expired' ? `Le défi de ${from} a expiré`
+      : d.reason === 'undecided' ? `${from} n'a pas lancé la partie`
+      : CANCEL_TEXT[d.reason] || CANCEL_TEXT.host;
+    toast(text, { icon: glyph('swords') });
   },
 
   /* ---- Partie */
@@ -221,6 +341,7 @@ const Duel = {
   onStart(d) {
     this.room = null;
     this.incoming = null;
+    this.dock();
     const bg = $('.modal-bg');
     if (bg) { bg.onClosed = null; closeModal(); }
     clearTimers();

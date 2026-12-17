@@ -155,6 +155,8 @@ const GLYPHS = {
   list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
   shield: '<path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   slump: '<path d="M3 5.5l6 6.5 4-4 8 8.5"/><path d="M15 16.5h6v-6"/>',
+  shame: '<circle cx="12" cy="12" r="9"/><path d="M8.3 16.6c1-1.2 2.3-1.9 3.7-1.9s2.7.7 3.7 1.9M8 9.2l2.2 1.2M16 9.2l-2.2 1.2"/>',
+  apple: '<path d="M12 8c-1.6-1.1-5.6-1.3-6.9 2.2-1.3 3.6.6 8.9 3.6 10.3 1.2.6 2 0 3.3 0s2.1.6 3.3 0c3-1.4 4.9-6.7 3.6-10.3C17.6 6.7 13.6 6.9 12 8z"/><path d="M12 8c0-2 .9-3.6 2.7-4.6"/>',
 };
 function glyph(name, cls = '') {
   const body = GLYPHS[name] || window.AVATARS[name] || GLYPHS.star;
@@ -443,6 +445,9 @@ function bindTopbar(root) {
     await api('POST', '/api/logout').catch(() => {});
     S.user = null;
     stopEvents();
+    Duel.room = null;
+    Duel.incoming = null;
+    Duel.dock();
     showAuth();
   });
 }
