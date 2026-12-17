@@ -1862,6 +1862,11 @@ window.addEventListener('hashchange', () => {
   route();
 });
 
+/* Site installable sur l'ecran d'accueil ; le service worker ne touche jamais a l'API */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => { /* navigateur sans support */ }));
+}
+
 (async function boot() {
   try { S.meta = await api('GET', '/api/meta'); } catch { /* meta indisponible */ }
   try {

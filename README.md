@@ -55,6 +55,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 - SQLite via le module intégré `node:sqlite`, base unique dans `DATA_DIR/portquiz.db`.
 - HTML, CSS et JavaScript natifs côté client.
 - Mises à jour en direct par Server-Sent Events.
+- Installable sur l'écran d'accueil (manifeste et service worker). Le service worker garde les fichiers versionnés et affiche une page claire hors connexion ; il ne met jamais l'API en cache.
 
 ## Configuration
 

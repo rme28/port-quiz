@@ -45,9 +45,11 @@ function serveStatic(req, res, url) {
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Length': st.size,
-      /* Cache longue duree seulement si la version demandee est bien celle de ce serveur. Pendant un deploiement,
+      /* Le service worker est relu a chaque visite pour que ses mises a jour arrivent tout de suite.
+         Cache longue duree seulement si la version demandee est bien celle de ce serveur. Pendant un deploiement,
          l'ancien conteneur peut recevoir une demande de la nouvelle version : sa reponse ne doit pas etre gardee. */
-      'Cache-Control': !url.searchParams.has('v') ? 'public, max-age=3600'
+      'Cache-Control': rel === '/sw.js' ? 'no-cache'
+        : !url.searchParams.has('v') ? 'public, max-age=3600'
         : url.searchParams.get('v') === ASSET_VERSION ? 'public, max-age=31536000, immutable' : 'no-store',
     });
     if (req.method === 'HEAD') return res.end();
