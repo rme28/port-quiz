@@ -432,10 +432,10 @@ function loadMemberships() {
 }
 loadTeams();
 
-/* Groupe par defaut : les nouveaux joueurs y entrent, on peut ensuite les deplacer ou en ajouter d'autres.
-   Au premier demarrage, le groupe "Général" est repris s'il existe, sinon cree, et les joueurs sans groupe y entrent. */
-let defaultTeamId = readSetting('defaultTeam', undefined);
-if (defaultTeamId === undefined) {
+/* Groupe par defaut : les nouveaux joueurs y entrent, et tout joueur qui perd son dernier groupe y revient.
+   Il existe toujours : s'il manque, le groupe "Général" est repris ou cree. Root reste hors groupe. */
+let defaultTeamId = readSetting('defaultTeam', null);
+if (defaultTeamId == null || !teams.has(defaultTeamId)) {
   let t = q.teamByName.get('Général');
   if (!t) {
     q.insertTeam.run('Général', '#c8ced6', JSON.stringify(defaultPerms), Date.now());
@@ -443,10 +443,17 @@ if (defaultTeamId === undefined) {
   }
   defaultTeamId = t.id;
   q.setSetting.run('defaultTeam', JSON.stringify(defaultTeamId));
-  for (const { id } of q.groupless.all()) q.joinTeam.run(id, defaultTeamId);
   loadTeams();
 }
-const defaultTeam = () => (defaultTeamId != null && teams.has(defaultTeamId) ? defaultTeamId : null);
+const defaultTeam = () => defaultTeamId;
+
+/* Range dans le groupe par defaut les joueurs restes sans groupe, et dit s'il y en avait */
+function regroup() {
+  const lost = q.groupless.all();
+  for (const { id } of lost) q.joinTeam.run(id, defaultTeamId);
+  return lost.length > 0;
+}
+if (regroup()) loadMemberships();
 
 const teamIdsOf = u => (u ? (memberOf.get(u.id) || []).filter(id => teams.has(id)) : []);
 const teamsOf = u => teamIdsOf(u).map(id => teams.get(id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
@@ -492,8 +499,7 @@ function computePerms(u) {
   } else {
     /* Plusieurs groupes : un droit est accorde des qu'un des groupes l'accorde */
     const mine = teamsOf(u);
-    if (!mine.length) Object.assign(out, defaultPerms);
-    else for (const k of PERM_KEYS) out[k] = mine.some(t => t.perms[k]);
+    for (const k of PERM_KEYS) out[k] = mine.some(t => t.perms[k]);
     if (u.role === 'admin') { out.ports_edit = true; out.ach_edit = true; }
     if (u.role === 'isolated') for (const k of HIDDEN_FOR_ISOLATED) out[k] = false;
   }
@@ -1723,7 +1729,6 @@ function adminState() {
     teams: [...teams.values()].map(t => ({ ...t, members: users.filter(u => u.teams.includes(t.id)).length })),
     settings,
     defaultPerms,
-    noTeam: users.filter(u => !u.teams.length && u.role !== 'root').length,
     defaultTeam: defaultTeam(),
   };
 }
@@ -1810,7 +1815,8 @@ const routes = {
     checkPasswordRules(String(password));
     validLook(avatar, color);
     const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, 'user', Date.now());
-    if (defaultTeam() != null) { q.joinTeam.run(Number(r.lastInsertRowid), defaultTeam()); loadMemberships(); }
+    q.joinTeam.run(Number(r.lastInsertRowid), defaultTeam());
+    loadMemberships();
     openSession(req, res, Number(r.lastInsertRowid));
     broadcast('players');
     return { user: publicUser(q.userById.get(Number(r.lastInsertRowid))) };
@@ -2171,7 +2177,7 @@ const routes = {
     checkPasswordRules(String(password));
     checkRole(actor, role);
     const list = teamList(teamIds !== undefined ? teamIds : teamId);
-    if (!list.length && defaultTeam() != null) list.push(defaultTeam());
+    if (!list.length) list.push(defaultTeam());
     const avatar = AVATARS[crypto.randomInt(AVATARS.length)];
     const color = COLORS[crypto.randomInt(COLORS.length)];
     const r = q.insertUser.run(name, hashPassword(String(password)), avatar, color, role, Date.now());
@@ -2187,19 +2193,26 @@ const routes = {
     const target = userOr404(body.username);
     const groupsOnly = body.role === undefined && body.password === undefined;
     const u = groupsOnly ? groupable(actor, target) : manageable(actor, target);
-    if (body.role !== undefined) {
-      checkRole(actor, body.role);
-      q.updateRole.run(body.role, u.id);
+    if (body.role !== undefined) checkRole(actor, body.role);
+    /* Groupes voulus, calcules avant toute ecriture : un joueur garde toujours au moins un groupe,
+       et retombe dans le groupe par defaut s'il perd le dernier */
+    const teamsChanged = body.teams !== undefined || body.addTeam != null || body.removeTeam !== undefined;
+    let next = null;
+    if (teamsChanged) {
+      next = new Set(body.teams !== undefined ? teamList(body.teams) : teamIdsOf(u));
+      if (body.addTeam != null) next.add(checkTeam(body.addTeam));
+      if (body.removeTeam !== undefined) next.delete(Number(body.removeTeam));
+      if (!next.size) {
+        if (Number(body.removeTeam) === defaultTeam()) throw new HttpError(400, `${u.username} doit garder au moins un groupe. Ajoute-le d'abord à un autre groupe.`);
+        next.add(defaultTeam());
+      }
     }
-    const teamsChanged = body.teams !== undefined || body.addTeam !== undefined || body.removeTeam !== undefined;
-    if (body.teams !== undefined) {
-      const list = teamList(body.teams);
-      for (const id of teamIdsOf(u)) if (!list.includes(id)) q.leaveTeam.run(u.id, id);
-      for (const id of list) q.joinTeam.run(u.id, id);
+    if (body.role !== undefined) q.updateRole.run(body.role, u.id);
+    if (next) {
+      for (const id of teamIdsOf(u)) if (!next.has(id)) q.leaveTeam.run(u.id, id);
+      for (const id of next) q.joinTeam.run(u.id, id);
+      loadMemberships();
     }
-    if (body.addTeam != null) q.joinTeam.run(u.id, checkTeam(body.addTeam));
-    if (body.removeTeam !== undefined) q.leaveTeam.run(u.id, Number(body.removeTeam));
-    if (teamsChanged) loadMemberships();
     if (body.password !== undefined) {
       checkPasswordRules(String(body.password));
       q.updatePass.run(hashPassword(String(body.password)), u.id);
@@ -2257,8 +2270,8 @@ const routes = {
   'POST /api/admin/teams/default': async (req) => {
     requireSuper(req);
     const { id } = await readJson(req);
-    if (id !== null && !teams.has(Number(id))) throw new HttpError(404, 'Groupe introuvable');
-    defaultTeamId = id === null ? null : Number(id);
+    if (!teams.has(Number(id))) throw new HttpError(404, 'Groupe introuvable');
+    defaultTeamId = Number(id);
     q.setSetting.run('defaultTeam', JSON.stringify(defaultTeamId));
     return adminState();
   },
@@ -2267,7 +2280,10 @@ const routes = {
     requireSuper(req);
     const { id } = await readJson(req);
     if (!teams.has(Number(id))) throw new HttpError(404, 'Groupe introuvable');
+    if (Number(id) === defaultTeam()) throw new HttpError(409, 'C\'est le groupe par défaut. Choisis d\'abord un autre groupe par défaut.');
     q.deleteTeam.run(Number(id));
+    /* Les membres qui n'avaient que ce groupe reviennent dans le groupe par defaut */
+    regroup();
     loadTeams();
     configChanged();
     return adminState();

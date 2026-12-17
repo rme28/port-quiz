@@ -1351,3 +1351,10 @@ html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms
 /* Cinq modes au classement : une seule ligne, largeur partagee */
 [data-bmodes] { display: flex; width: 100%; }
 [data-bmodes] button { flex: 1 1 auto; padding: 7px 8px; white-space: nowrap; }
+
+/* Modele des nouveaux groupes : a part de la liste, pastille en pointilles */
+.team-item.model { margin-top: 10px; position: relative; }
+.team-item.model::before { content: ''; position: absolute; left: 12px; right: 12px; top: -6px; border-top: 1px solid var(--border); }
+.team-item.model .dot { background: none; border: 1.5px dashed var(--faint); }
+.btn[data-tdel]:disabled { opacity: .45; cursor: not-allowed; }
+.toggle input:disabled + i { opacity: .6; cursor: not-allowed; }

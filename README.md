@@ -27,14 +27,15 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 
 - Les joueurs peuvent être rangés dans un ou plusieurs groupes (une classe, une équipe, des formateurs).
 - Chaque groupe a ses propres droits, activables un par un : modes de jeu, paliers, aides, duels (entre membres d'un même groupe), classement général et de groupe, apparition dans le classement général, consultation des profils, suivi de la progression du groupe, modification de la liste des ports.
-- Groupe par défaut : les nouveaux joueurs y entrent à l'inscription ou à la création de leur compte, puis on peut les déplacer ou leur ajouter d'autres groupes. Au premier démarrage, le groupe « Général » est repris (ou créé) et choisi par défaut, et les joueurs qui n'avaient aucun groupe y entrent. Le groupe par défaut se change depuis l'éditeur de chaque groupe.
+- Groupe par défaut : les nouveaux joueurs y entrent à l'inscription ou à la création de leur compte, puis on peut les déplacer ou leur ajouter d'autres groupes. Au démarrage, s'il n'existe pas, le groupe « Général » est repris (ou créé) et choisi par défaut. Le groupe par défaut se change depuis l'éditeur de chaque groupe et ne peut pas être supprimé.
+- Chaque joueur (hors `root`) appartient toujours à au moins un groupe : celui qui perd son dernier groupe, par retrait ou suppression du groupe, revient dans le groupe par défaut. Les joueurs restés sans groupe y sont rangés au démarrage.
 - Un joueur membre de plusieurs groupes cumule leurs droits : un droit est accordé dès qu'un de ses groupes l'accorde.
-- Les joueurs sans groupe suivent des droits par défaut, eux aussi réglables.
+- Le modèle des nouveaux groupes fixe les droits de départ d'un groupe créé, sans toucher aux groupes existants.
 - Le suivi de progression et le classement de groupe restent propres à chaque groupe : un formateur ne suit que les groupes qui lui donnent ce droit.
 
 ### Statuts
 
-- Joueur : droits cumulés de ses groupes, ou droits par défaut.
+- Joueur : droits cumulés de ses groupes.
 - Joueur isolé : ne voit que ses propres scores, n'apparaît nulle part, pas de duel.
 - Administrateur : droits de ses groupes, plus la modification de la liste des ports.
 - Super admin : tous les droits et accès à l'administration. Seul `root` peut nommer ou retirer un super admin.

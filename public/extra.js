@@ -1271,7 +1271,7 @@ async function showGroup(teamId, isAdminView = teamId != null) {
 /* =================================================================== */
 
 const ROLE_NAMES = { user: 'Joueur', isolated: 'Joueur isolé', admin: 'Administrateur', superadmin: 'Super admin', root: 'Root' };
-const adminUi = { tab: 'users', team: 'default', filter: '' };
+const adminUi = { tab: 'users', team: null, filter: '' };
 let adminState = null;
 
 async function showAdmin(tab) {
@@ -1336,7 +1336,7 @@ function groupsCell(u, editable) {
   const list = adminState.teams.filter(t => u.teams.includes(t.id));
   const chips = list.length
     ? list.slice(0, 2).map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('') + (list.length > 2 ? `<span class="gchip more">+${list.length - 2}</span>` : '')
-    : `<span class="gnone">${u.role === 'root' ? 'Hors groupe' : 'Sans groupe'}</span>`;
+    : `<span class="gnone">${u.role === 'root' ? 'Hors groupe' : 'Aucun groupe'}</span>`;
   return editable
     ? `<button type="button" class="ugroups" data-ugroups="${esc(u.username)}" title="Groupes de ${esc(u.username)}">${chips}<span class="ug-edit">${ICONS.chevronRight}</span></button>`
     : `<span class="ugroups static">${chips}</span>`;
@@ -1358,8 +1358,8 @@ function groupsModal(name, done) {
         </button>`;
     }).join('') : '<div class="empty">Aucun groupe pour le moment. Crée-en un dans l\'onglet Groupes et droits.</div>';
     $('[data-gm-sum]', bg).textContent = u.teams.length
-      ? `Membre de ${plural(u.teams.length, 'groupe')}. Ses droits sont cumulés : chaque droit accordé par un de ses groupes s'applique.`
-      : 'Sans groupe, il suit les droits par défaut.';
+      ? `Membre de ${plural(u.teams.length, 'groupe')}. Ses droits sont cumulés : chaque droit accordé par un de ses groupes s'applique. Il garde toujours au moins un groupe.`
+      : 'Aucun groupe.';
     $$('[data-gm]', bg).forEach(b => b.addEventListener('click', async () => {
       const id = Number(b.dataset.gm);
       const on = user().teams.includes(id);
@@ -1407,7 +1407,7 @@ function adminUsers(panel) {
         <section class="card section legend-card">
           <h2>Statuts</h2>
           <dl>
-            <dt><span class="role">Joueur</span></dt><dd>Droits cumulés de ses groupes, ou droits par défaut sans groupe.</dd>
+            <dt><span class="role">Joueur</span></dt><dd>Droits cumulés de ses groupes.</dd>
             <dt><span class="role isolated">Joueur isolé</span></dt><dd>Ne voit personne et n'apparaît nulle part. Pas de duel.</dd>
             <dt><span class="role admin">Administrateur</span></dt><dd>Droits de ses groupes, plus la modification des ports.</dd>
             <dt><span class="role root">Super admin</span></dt><dd>Tous les droits et l'accès à cette page. Nommé par root uniquement.</dd>
@@ -1525,14 +1525,14 @@ function wipeModal(name, after) {
 
 function adminTeams(panel) {
   const st = adminState;
-  if (adminUi.team !== 'default' && !st.teams.some(t => t.id === adminUi.team)) adminUi.team = 'default';
+  if (adminUi.team !== 'model' && !st.teams.some(t => t.id === adminUi.team)) adminUi.team = st.defaultTeam;
   panel.innerHTML = `
     <div class="teams-layout">
       <aside class="card section team-list">
         <h2>Groupes</h2>
-        <p>Chaque groupe a ses propres droits. Les nouveaux joueurs entrent dans le groupe par défaut. Ceux qui n'ont aucun groupe suivent les droits par défaut.</p>
-        <button class="team-item" data-team="default"><i class="dot" style="--c:#6b7582"></i><span><b>Sans groupe</b><small>Droits par défaut, ${plural(st.noTeam, 'joueur')}</small></span>${ICONS.chevronRight}</button>
+        <p>Chaque groupe a ses propres droits. Les nouveaux joueurs entrent dans le groupe par défaut, et un joueur qui perd son dernier groupe y revient.</p>
         ${st.teams.map((t, i) => `<button class="team-item" data-team="${t.id}" style="animation-delay:${i * 30}ms"><i class="dot" style="--c:${esc(t.color)}"></i><span><b>${esc(t.name)}${t.id === st.defaultTeam ? '<em class="def-tag">Par défaut</em>' : ''}</b><small>${plural(t.members, 'membre')}</small></span>${ICONS.chevronRight}</button>`).join('')}
+        <button class="team-item model" data-team="model"><i class="dot"></i><span><b>Modèle des nouveaux groupes</b><small>Droits de départ d'un groupe créé</small></span>${ICONS.chevronRight}</button>
         <form class="newteam" data-newteam novalidate>
           <input class="input" data-tname maxlength="30" placeholder="Nom du nouveau groupe" aria-label="Nom du nouveau groupe">
           <button class="btn green small" type="submit">${ICONS.plus} Créer</button>
@@ -1541,7 +1541,7 @@ function adminTeams(panel) {
       <section class="card section team-edit" data-teamedit></section>
     </div>`;
   $$('[data-team]', panel).forEach(b => b.addEventListener('click', () => {
-    adminUi.team = b.dataset.team === 'default' ? 'default' : Number(b.dataset.team);
+    adminUi.team = b.dataset.team === 'model' ? 'model' : Number(b.dataset.team);
     drawTeamEditor(panel);
   }));
   $('[data-newteam]', panel).addEventListener('submit', async e => {
@@ -1562,23 +1562,24 @@ function drawTeamEditor(panel) {
   const st = adminState;
   $$('[data-team]', panel).forEach(b => b.classList.toggle('on', String(b.dataset.team) === String(adminUi.team)));
   const box = $('[data-teamedit]', panel);
-  const isDefault = adminUi.team === 'default';
-  const team = isDefault ? null : st.teams.find(t => t.id === adminUi.team);
-  const perms = isDefault ? st.defaultPerms : team.perms;
+  const isModel = adminUi.team === 'model';
+  const team = isModel ? null : st.teams.find(t => t.id === adminUi.team);
+  const isDefault = !isModel && team.id === st.defaultTeam;
+  const perms = isModel ? st.defaultPerms : team.perms;
   const cats = [];
   for (const p of S.meta.perms) {
     let c = cats.find(x => x.name === p.cat);
     if (!c) cats.push(c = { name: p.cat, items: [] });
     c.items.push(p);
   }
-  const members = isDefault ? [] : st.users.filter(u => u.teams.includes(team.id));
-  const others = isDefault ? [] : st.users.filter(u => !u.teams.includes(team.id) && u.role !== 'root');
+  const members = isModel ? [] : st.users.filter(u => u.teams.includes(team.id));
+  const others = isModel ? [] : st.users.filter(u => !u.teams.includes(team.id) && u.role !== 'root');
 
   box.innerHTML = `
     <div class="team-edit-in">
       <div class="team-edit-head">
-        ${isDefault
-          ? '<div><h2>Droits par défaut</h2><p>Ils s\'appliquent aux joueurs sans groupe. Un nouveau groupe démarre avec ces droits.</p></div>'
+        ${isModel
+          ? '<div><h2>Modèle des nouveaux groupes</h2><p>Un groupe créé démarre avec ces droits. Les groupes existants ne changent pas.</p></div>'
           : `<div class="team-name-row">
                <input class="input team-name" data-tn value="${esc(team.name)}" maxlength="30" aria-label="Nom du groupe">
                <div class="swatches small">${window.COLORS.map(c => `<button type="button" class="swatch${c === team.color ? ' on' : ''}" data-tc="${c}" style="--c:${c}" aria-label="Couleur ${c}"></button>`).join('')}</div>
@@ -1598,7 +1599,7 @@ function drawTeamEditor(panel) {
             </label>`).join('')}
         </div>`).join('')}
       <p class="note">Les super admins ont toujours tous les droits. Un joueur isolé ignore les droits de visibilité et de duel. Le statut Administrateur ajoute la modification des ports. Un joueur membre de plusieurs groupes cumule leurs droits.</p>
-      ${isDefault ? '' : `
+      ${isModel ? '' : `
         <div class="perm-cat">
           <div class="perm-cat-head"><h3>Membres (${members.length})</h3></div>
           <div class="member-chips">
@@ -1608,13 +1609,15 @@ function drawTeamEditor(panel) {
         </div>
         <div class="perm-cat">
           <label class="perm">
-            <span><b>Groupe par défaut</b><small>Les nouveaux joueurs y entrent à l'inscription ou à la création de leur compte. On peut ensuite les déplacer ou leur ajouter d'autres groupes.</small></span>
-            <span class="toggle"><input type="checkbox" data-tdefault ${team.id === adminState.defaultTeam ? 'checked' : ''}><i></i></span>
+            <span><b>Groupe par défaut</b><small>${isDefault
+              ? 'Les nouveaux joueurs y entrent, et ceux qui perdent leur dernier groupe y reviennent. Pour en changer, active cette option sur un autre groupe.'
+              : 'Les nouveaux joueurs y entreront, et ceux qui perdent leur dernier groupe y reviendront.'}</small></span>
+            <span class="toggle"><input type="checkbox" data-tdefault ${isDefault ? 'checked disabled' : ''}><i></i></span>
           </label>
         </div>
         <div class="team-actions">
           <button class="btn soft small" data-track>${glyph('chart')} Suivre la progression du groupe</button>
-          <button class="btn danger small" data-tdel>${ICONS.trash} Supprimer le groupe</button>
+          <button class="btn danger small" data-tdel ${isDefault ? 'disabled title="Le groupe par défaut ne peut pas être supprimé"' : ''}>${ICONS.trash} Supprimer le groupe</button>
         </div>`}
     </div>`;
   enhanceSelects(box);
@@ -1626,7 +1629,7 @@ function drawTeamEditor(panel) {
     s.classList.add('show');
   };
   const savePerms = async patch => {
-    const r = isDefault
+    const r = isModel
       ? await adminCall('PATCH', '/api/admin/settings', { defaultPerms: patch })
       : await adminCall('PATCH', '/api/admin/teams', { id: team.id, perms: patch });
     if (r) flashSaved();
@@ -1642,7 +1645,7 @@ function drawTeamEditor(panel) {
   };
   $$('[data-all]', box).forEach(b => b.addEventListener('click', () => bulk(b.dataset.all, true)));
   $$('[data-none]', box).forEach(b => b.addEventListener('click', () => bulk(b.dataset.none, false)));
-  if (isDefault) return;
+  if (isModel) return;
 
   const tn = $('[data-tn]', box);
   tn.addEventListener('change', async () => {
@@ -1666,14 +1669,13 @@ function drawTeamEditor(panel) {
   });
   $('[data-track]', box).addEventListener('click', () => showGroup(team.id));
   $('[data-tdefault]', box)?.addEventListener('change', async e => {
-    const on = e.target.checked;
-    const msg = on ? `Les nouveaux joueurs entreront dans ${team.name}` : 'Les nouveaux joueurs n\'entreront plus dans aucun groupe';
-    if (await adminCall('POST', '/api/admin/teams/default', { id: on ? team.id : null }, msg)) { adminTeams(panel); enhanceSelects(panel); }
-    else e.target.checked = !on;
+    if (await adminCall('POST', '/api/admin/teams/default', { id: team.id }, `${team.name} devient le groupe par défaut`)) { adminTeams(panel); enhanceSelects(panel); }
+    else e.target.checked = false;
   });
   $('[data-tdel]', box).addEventListener('click', async () => {
-    if (!(await confirmBox(`Supprimer le groupe ${team.name} ?`, 'Ses membres le quittent. Ceux qui n\'ont plus aucun groupe suivent les droits par défaut. Les scores sont conservés.', 'Supprimer'))) return;
-    if (await adminCall('DELETE', '/api/admin/teams', { id: team.id }, `Groupe ${team.name} supprimé`)) { adminUi.team = 'default'; adminTeams(panel); enhanceSelects(panel); }
+    const fallback = st.teams.find(t => t.id === st.defaultTeam)?.name || 'le groupe par défaut';
+    if (!(await confirmBox(`Supprimer le groupe ${team.name} ?`, `Ses membres le quittent. Ceux qui n'avaient que ce groupe rejoignent ${fallback}. Les scores sont conservés.`, 'Supprimer'))) return;
+    if (await adminCall('DELETE', '/api/admin/teams', { id: team.id }, `Groupe ${team.name} supprimé`)) { adminUi.team = adminState.defaultTeam; adminTeams(panel); enhanceSelects(panel); }
   });
 }
 
@@ -1686,8 +1688,6 @@ function refreshTeamList(panel) {
     $('b', b).textContent = t.name;
     $('small', b).textContent = plural(t.members, 'membre');
   }
-  const d = $('[data-team="default"] small', panel);
-  if (d) d.textContent = `Droits par défaut, ${plural(st.noTeam, 'joueur')}`;
 }
 
 function adminSettings(panel) {
