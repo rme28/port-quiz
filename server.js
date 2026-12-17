@@ -2420,7 +2420,10 @@ const MIME = {
 
 /* index.html est servi avec une empreinte des fichiers pour forcer la mise a jour du cache */
 const ASSETS = ['style.css', 'app.js', 'extra.js', 'avatars.js'];
+/* Changer ASSET_EPOCH force un nouveau nom de fichier chez tous les visiteurs et dans les caches intermediaires */
+const ASSET_EPOCH = 2;
 const ASSET_VERSION = crypto.createHash('sha1')
+  .update(String(ASSET_EPOCH))
   .update(ASSETS.map(f => fs.readFileSync(path.join(PUBLIC_DIR, f))).join(''))
   .digest('hex').slice(0, 10);
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
@@ -2441,7 +2444,10 @@ function serveStatic(req, res, url) {
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Content-Length': st.size,
-      'Cache-Control': url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      /* Cache longue duree seulement si la version demandee est bien celle de ce serveur. Pendant un deploiement,
+         l'ancien conteneur peut recevoir une demande de la nouvelle version : sa reponse ne doit pas etre gardee. */
+      'Cache-Control': !url.searchParams.has('v') ? 'public, max-age=3600'
+        : url.searchParams.get('v') === ASSET_VERSION ? 'public, max-age=31536000, immutable' : 'no-store',
     });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(file).pipe(res);
