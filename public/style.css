@@ -1319,3 +1319,28 @@ textarea.input { resize: vertical; min-height: 78px; font: inherit; line-height:
 
 /* ---------- Groupe par defaut ---------- */
 .def-tag { font-style: normal; font-size: 11px; font-weight: 700; margin-left: 8px; padding: 1px 7px; border-radius: 6px; background: rgba(53,184,114,.16); color: #5fd391; vertical-align: 1px; }
+
+/* ---------- Reglages du joueur ---------- */
+.head-acts { display: flex; align-items: center; gap: 4px; }
+.icon-btn.gear svg { transition: transform .5s var(--spring); }
+.icon-btn.gear:hover svg { transform: rotate(60deg); }
+.set-block { padding: 16px 0 6px; border-top: 1px solid var(--border); }
+.set-block:first-of-type { border-top: 0; padding-top: 0; }
+.set-block h3 { margin: 0 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.set-block .perm { margin-bottom: 8px; }
+.wide-seg { display: flex; }
+.wide-seg button { flex: 1; }
+.set-help { display: block; margin-top: 6px; font-size: 13px; line-height: 1.45; }
+.pw-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.pw-form .btn { margin-top: 2px; }
+.sessions-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 6px; padding: 12px 14px; border-radius: 12px; background: var(--bg); }
+.sessions-row b { display: block; font-size: 15px; }
+.sessions-row small { color: var(--muted); font-size: 13px; }
+@media (max-width: 520px) { .pw-grid { grid-template-columns: 1fr; } }
+/* Animations reduites choisies dans les reglages */
+html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+.icon-btn.gear svg.gl { width: 20px; height: 20px; }
+.icon-btn.gear { color: var(--muted); }
+.icon-btn.gear:hover { color: var(--text); }
+.pw-form .form-error:empty { display: none; }
+.pw-form .form-error { margin: -4px 0 12px; }

@@ -232,6 +232,8 @@ const q = {
   session: db.prepare('SELECT user_id, expires_at FROM sessions WHERE token = ?'),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+  deleteOtherSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?'),
+  countOtherSessions: db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND token != ? AND expires_at > ?'),
   purgeSessions: db.prepare('DELETE FROM sessions WHERE expires_at < ?'),
 
   teams: db.prepare('SELECT * FROM teams ORDER BY name'),
@@ -1791,6 +1793,33 @@ const routes = {
     if (autoNext !== undefined) q.updateAutoNext.run(autoNext ? 1 : 0, u.id);
     broadcast('scores', {});
     return { user: publicUser(q.userById.get(u.id)) };
+  },
+
+  /* ---- Reglages du joueur ---- */
+
+  'GET /api/me/sessions': (req) => {
+    const u = requireUser(req);
+    return { others: q.countOtherSessions.get(u.id, parseCookies(req).pq_session || '', Date.now()).n };
+  },
+
+  /* Changer son mot de passe : l'actuel est exige, les autres appareils sont deconnectes */
+  'POST /api/me/password': async (req) => {
+    const u = requireUser(req);
+    if (u.role === 'root') throw new HttpError(403, 'Le mot de passe root se change dans la configuration du serveur');
+    if (rateLimited(req, 'password', 10, 15 * 60e3)) throw new HttpError(429, 'Trop de tentatives, patiente quelques minutes');
+    const { current = '', next = '' } = await readJson(req);
+    if (!checkPassword(String(current), u.pass_hash)) throw new HttpError(401, 'Mot de passe actuel incorrect');
+    checkPasswordRules(String(next));
+    if (String(next) === String(current)) throw new HttpError(400, 'Le nouveau mot de passe est identique à l\'actuel');
+    q.updatePass.run(hashPassword(String(next)), u.id);
+    q.deleteOtherSessions.run(u.id, parseCookies(req).pq_session || '');
+    return { ok: true };
+  },
+
+  'POST /api/me/logout-others': (req) => {
+    const u = requireUser(req);
+    const n = q.deleteOtherSessions.run(u.id, parseCookies(req).pq_session || '').changes;
+    return { closed: n };
   },
 
   /* ---- Succes crees depuis l'application ---- */
