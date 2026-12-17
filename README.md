@@ -40,7 +40,7 @@ Quiz multijoueur pour réviser les ports réseau et leurs protocoles de transpor
 
 - Joueurs : création, statut, groupes, mot de passe, effacement des scores, succès ou progression d'un joueur, suppression.
 - Groupes : création, nom, couleur, membres et droits détaillés, enregistrés immédiatement.
-- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, affichage des statuts sur les profils (désactivé par défaut, les statuts ne sont alors visibles que dans l'administration).
+- Réglages : inscriptions, mode invité, défi du jour, révision, duels, durée et pénalité du Chrono, aides, succès, affichage des statuts sur les profils et affichage des groupes sous les pseudos (tous deux désactivés par défaut : statuts visibles seulement dans l'administration, et chacun ne voit que ses propres groupes).
 - Données : remise à zéro des scores par mode, des succès, de la progression, des duels, restauration de la liste de ports.
 - Les parties sont arbitrées par le serveur, les scores ne peuvent pas être envoyés directement.
 

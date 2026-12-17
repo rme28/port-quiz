@@ -283,6 +283,7 @@ const SETTINGS_SPEC = {
   duelQuestions: { section: 'Duels', type: 'int', def: 10, min: 5, max: 30, unit: 'questions', label: 'Longueur d\'un duel' },
   chronoSeconds: { section: 'Chrono', type: 'int', def: 120, min: 30, max: 600, unit: 'secondes', label: 'Durée d\'une partie' },
   chronoPenalty: { section: 'Chrono', type: 'int', def: 5, min: 0, max: 30, unit: 'secondes', label: 'Pénalité par erreur' },
+  showTeams: { section: 'Profils', type: 'bool', def: false, label: 'Afficher les groupes', desc: 'Groupes de chaque joueur sous son pseudo : classements, profils et duels. Sinon, chacun ne voit que les siens.' },
   showRoles: { section: 'Profils', type: 'bool', def: false, label: 'Afficher les statuts', desc: 'Badges Administrateur et Super admin visibles sur les profils. Sinon, seule l\'administration les montre.' },
   hints: { section: 'Partie', type: 'bool', def: true, label: 'Aides autorisées', desc: 'Indice et 50/50, qui divisent les points par deux.' },
   achievements: { section: 'Partie', type: 'bool', def: true, label: 'Succès', desc: 'Badges à débloquer en jouant.' },
@@ -470,8 +471,11 @@ function publicUser(u) {
 }
 
 /* Ce que les autres voient d'un joueur : le statut n'apparait que si l'option est cochee */
-function playerCard(u) {
-  const out = { ...card(u), teams: teamCards(u) };
+/* Groupes des autres joueurs : visibles seulement si l'option est cochee */
+const shownTeams = u => (settings.showTeams ? teamCards(u) : []);
+
+function playerCard(u, full = false) {
+  const out = { ...card(u), teams: full ? teamCards(u) : shownTeams(u) };
   if (settings.showRoles) out.role = isSuper(u) ? 'superadmin' : u.role === 'admin' ? 'admin' : 'user';
   return out;
 }
@@ -635,7 +639,7 @@ function boardRows(mode, period, scope, viewer) {
 }
 
 function pubRow(r) {
-  return { username: r.username, avatar: r.avatar, color: r.color, score: r.score, games: r.games, at: r.at, created_at: r.at, level: r.level };
+  return { username: r.username, avatar: r.avatar, color: r.color, score: r.score, games: r.games, at: r.at, created_at: r.at, level: r.level, teams: shownTeams({ id: r.uid }) };
 }
 
 function rankIn(mode, period, viewer) {
@@ -1551,7 +1555,7 @@ const routes = {
     if (!canSeeProfile(v, t)) throw new HttpError(403, 'Ce profil n\'est pas visible pour toi');
     const d = q.duelStats.get(t.id);
     return {
-      user: playerCard(t),
+      user: playerCard(t, t.id === v.id || isSuper(v)),
       self: t.id === v.id,
       stats: statsOf(t.id),
       achievements: q.achievementsOf.all(t.id),
@@ -1589,7 +1593,7 @@ const routes = {
     for (const id of onlineIds()) {
       if (id === u.id) continue;
       const o = q.userById.get(id);
-      if (o && canDuel(u, o)) players.push({ ...card(o), teams: teamCards(o), busy: !!activeGameOf(o.id) });
+      if (o && canDuel(u, o)) players.push({ ...card(o), teams: shownTeams(o), busy: !!activeGameOf(o.id) });
     }
     players.sort((a, b) => a.busy - b.busy || a.username.localeCompare(b.username, 'fr'));
     return { allowed: true, players, max: ROOM_MAX - 1 };
@@ -1629,7 +1633,7 @@ const routes = {
     }, INVITE_MS);
     room.timer.unref();
     const view = roomView(room);
-    for (const t of targets) sendTo(t.id, 'duel-invite', { ...view, from: card(u), teams: teamCards(u), expiresIn: INVITE_MS });
+    for (const t of targets) sendTo(t.id, 'duel-invite', { ...view, from: card(u), teams: shownTeams(u), expiresIn: INVITE_MS });
     return view;
   },
 

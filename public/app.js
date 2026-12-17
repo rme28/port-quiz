@@ -1030,7 +1030,7 @@ async function loadBoard() {
         <li class="row${row.username === S.user.username ? ' me' : ''}${canOpenProfile(row.username) ? ' clickable' : ''}" data-player="${esc(row.username)}" style="animation-delay:${i * 30}ms">
           <span class="rank">${i + 1}</span>
           ${avatar(row)}
-          <span class="row-name">${esc(row.username)}<small>${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}</small></span>
+          <span class="row-name">${esc(row.username)}<small>${sum ? plural(row.games, 'défi') : plural(row.games, 'partie')}${row.level ? `, record en ${LEVEL_NAMES[row.level]}` : ''}</small>${row.teams?.length ? `<span class="row-teams">${row.teams.map(t => `<span class="gchip" style="--c:${esc(t.color)}"><i></i>${esc(t.name)}</span>`).join('')}</span>` : ''}</span>
           <span class="row-score">${fmt(row.score)}</span>
         </li>`).join('')
       : `<li class="empty">${ICONS.trophy}<div>Aucun score ${period === 'day' ? "aujourd'hui" : period === 'week' ? 'cette semaine' : 'pour le moment'}.<br>${scope === 'self' ? 'Lance une partie pour commencer.' : 'Sois le premier à t\'inscrire ici.'}</div></li>`;

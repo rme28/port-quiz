@@ -1166,3 +1166,6 @@ div.perm { cursor: default; }
 }
 .user-row .ugroups { max-width: 100%; overflow: hidden; }
 .user-row .gchip { max-width: 140px; }
+.row-teams { display: flex; gap: 4px; margin-top: 4px; overflow: hidden; }
+.row-teams .gchip { font-size: 11px; padding: 1px 7px 1px 5px; max-width: 120px; }
+.dplayer .who small { white-space: normal; }
