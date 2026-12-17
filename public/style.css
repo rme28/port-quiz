@@ -1358,3 +1358,164 @@ html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms
 .team-item.model .dot { background: none; border: 1.5px dashed var(--faint); }
 .btn[data-tdel]:disabled { opacity: .45; cursor: not-allowed; }
 .toggle input:disabled + i { opacity: .6; cursor: not-allowed; }
+
+/* =================================================================== */
+/* Telephone : rien ne depasse en largeur, cartes resserrees            */
+/* Avec le texte agrandi du telephone, la largeur utile descend vers    */
+/* 320 px : chaque colonne doit pouvoir retrecir sous son contenu.      */
+/* =================================================================== */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { overflow-x: clip; }
+/* La barre haute garde les marges laterales de .wrap */
+.topbar.wrap { padding-left: 24px; padding-right: 24px; }
+@media (max-width: 980px) {
+  .lobby, .admin-grid, .teams-layout, .duel-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  .wrap, .game { padding: 0 12px; }
+  .topbar.wrap { padding: 10px 12px 12px; }
+  .logo { font-size: 18px; gap: 8px; }
+  .logo svg { width: 30px; height: 30px; }
+  .icon-btn { width: 38px; height: 38px; }
+  .me-chip { margin: 0 2px; }
+  .lobby { gap: 16px; padding-bottom: 32px; }
+  .page-head { margin: 0 0 14px; gap: 10px; }
+  .page-head h1 { font-size: 30px; margin-top: 8px; }
+  .segmented { max-width: 100%; flex-wrap: wrap; }
+
+  /* Record a battre */
+  .beat { padding: 16px; margin-bottom: 14px; }
+  .beat .trophy { display: none; }
+  .beat-top { gap: 8px; }
+  .beat-score { font-size: 36px; }
+  .beat .pills { width: 100%; }
+  .beat .pills button { flex: 1 1 auto; padding: 5px 8px; }
+
+  /* Defi du jour */
+  .daily { padding: 16px 16px 16px 20px; gap: 12px 14px; margin-bottom: 14px; align-items: flex-start; }
+  .cal { width: 46px; border-radius: 11px; margin-top: 2px; }
+  .cal span { font-size: 10px; padding: 2px 0; }
+  .cal b { font-size: 22px; }
+  .daily h3 { font-size: 19px; }
+  .daily p { font-size: 14px; }
+
+  .levels { margin-bottom: 10px; }
+  .level-switch button { padding: 6px 4px; }
+
+  /* Modes de jeu : cartes basses, decor reduit */
+  .modes { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .mode { padding: 14px 16px; }
+  .mode-icons { height: 18px; margin-bottom: 8px; }
+  .mode-icons svg { width: 18px; height: 18px; }
+  .mode h3 { font-size: 22px; margin-bottom: 4px; }
+  .mode p { font-size: 13px; margin-bottom: 12px; padding-right: 40px; }
+  .mode-art { width: 84px; height: 84px; right: -8px; top: -6px; }
+  .mode-foot { padding: 7px 10px; }
+  .mode-foot b { font-size: 15px; }
+
+  /* Tuiles */
+  .ftiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .ftile { min-height: 0; padding: 12px; }
+  .ftile-icon { width: 34px; height: 34px; border-radius: 10px; margin-bottom: 8px; }
+  .ftile-icon .gl { width: 20px; height: 20px; }
+  .ftile b { font-size: 15px; }
+  .ftile small { font-size: 12px; align-items: flex-start; }
+  .ftile small .live-dot { margin-top: 4px; }
+  .shortcuts { grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 14px; }
+  .tile { padding: 12px 14px; gap: 12px; }
+  .tile-icon { width: 40px; height: 40px; }
+
+  /* Classement */
+  .ranking { padding-top: 16px; }
+  .ranking-head { padding: 0 12px; }
+  .ranking-head h2 { font-size: 21px; margin-bottom: 10px; }
+  .ranking-controls { gap: 6px; }
+  .ranking-controls .segmented, .board-levels { display: flex; width: 100%; flex-wrap: nowrap; }
+  .ranking-controls .segmented button, .board-levels button { flex: 1 1 auto; min-width: 0; padding: 6px 3px; font-size: 13px; white-space: nowrap; }
+  /* Cinq modes : une seule ligne qui defile si la place manque */
+  .ranking-controls [data-bmodes] { overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
+  .ranking-controls [data-bmodes]::-webkit-scrollbar { display: none; }
+  .ranking-controls [data-bmodes] button { flex: 1 0 auto; padding: 6px 9px; scroll-snap-align: start; }
+  .rows { padding: 8px 4px; min-height: 200px; }
+  .row { grid-template-columns: 26px 32px minmax(0, 1fr) auto; gap: 10px; padding: 7px 8px; }
+  .row .avatar { --s: 32px; }
+  .rank { width: 26px; height: 26px; font-size: 13px; }
+  .ranking-foot { padding: 12px 14px; font-size: 14px; flex-wrap: wrap; }
+
+  /* Chiffres cles : trois cases cote a cote plutot qu'empilees */
+  .group-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .group-kpis .kpi { padding: 12px 6px; }
+  .group-kpis .kpi b { font-size: 20px; }
+  .group-kpis .kpi span { display: block; font-size: 12px; line-height: 1.25; }
+  .kpi b { font-size: 22px; }
+  .kpi span { font-size: 13px; }
+
+  .tabs button { padding: 8px 10px 10px; }
+
+  /* Progression */
+  .prog-top { padding: 16px; gap: 16px; }
+  .ring { width: 120px; height: 120px; }
+  .ring-text b { font-size: 28px; }
+  .prog-legend { width: 100%; gap: 8px; }
+  .legend { grid-template-columns: 10px auto minmax(0, 1fr); gap: 8px; padding: 10px; }
+  .legend i { width: 10px; height: 10px; }
+  .legend b { font-size: 20px; }
+  .legend span { font-size: 12px; line-height: 1.2; }
+  .prog-side { min-width: 0; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prog-side > div b { font-size: 20px; }
+  .prog-side > div span { font-size: 13px; }
+  .port-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-bottom: 40px; }
+  .ptile { padding: 10px 10px 10px 13px; }
+  .ptile-top { gap: 4px; }
+  .ptile-top b { font-size: 19px; }
+  .ptile .lvl { font-size: 11px; gap: 4px; min-width: 0; }
+  .ptile-label { font-size: 13px; min-height: 0; overflow-wrap: anywhere; }
+
+  /* Fenetres : presque toute la largeur, marges reduites */
+  .modal-bg { padding: 10px; }
+  .modal { padding: 16px; max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); border-radius: 16px; overflow-x: hidden; }
+  .modal-head { margin-bottom: 12px; }
+  .modal-head h2 { font-size: 21px; }
+  .rec-table { font-size: 13px; table-layout: fixed; }
+  .rec-table th, .rec-table td { padding: 8px 2px; }
+  .rec-table thead th:first-child, .rec-table tbody th { width: 30%; padding-left: 8px; }
+  .rec-table tbody th { overflow-wrap: anywhere; }
+  .rec-table .lvl-tag { font-size: 11px; padding: 0; background: none; white-space: nowrap; }
+  .profile-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-links .btn { padding-left: 8px; padding-right: 8px; }
+
+  /* Bandeau de reponse : icone plus petite, explication sur toute la largeur, bouton toujours visible */
+  .sheet { max-height: 78vh; max-height: 78dvh; overflow-y: auto; }
+  .sheet-in { gap: 10px 12px; padding: 14px 14px calc(16px + env(safe-area-inset-bottom)); }
+  .sheet-icon { width: 30px; height: 30px; }
+  .sheet-icon svg { width: 18px; height: 18px; }
+  .sheet-text b { font-size: 18px; line-height: 30px; }
+  .sheet .why { margin-left: -42px; }
+  .sheet .why-head b { font-size: 18px; }
+  .stage { padding-bottom: 200px; }
+  .q-meta { margin-bottom: 20px; }
+  .option { padding-top: 12px; padding-bottom: 12px; }
+
+  /* Filtres en ligne : une seule rangee qui se partage la largeur */
+  .toolbar { gap: 8px; }
+  .toolbar .input { max-width: none; }
+  .toolbar .segmented { display: flex; width: 100%; flex-wrap: nowrap; }
+  .toolbar .segmented button { flex: 1 1 auto; min-width: 0; padding: 6px 4px; font-size: 13px; white-space: nowrap; }
+
+  /* Liste des ports : numero en haut a gauche, palier et protocole sur une ligne */
+  .port-row { grid-template-columns: 52px auto auto minmax(0, 1fr); gap: 6px 10px; align-items: center; padding: 12px 14px; }
+  .port-row > b { grid-row: 1 / span 2; align-self: start; font-size: 20px; line-height: 1.3; }
+  .port-row .pl { grid-column: 2 / -1; }
+  .port-row .lvl { grid-column: 2; grid-row: 2; }
+  .port-row .proto { grid-column: 3; grid-row: 2; }
+  .port-row > :last-child { grid-column: 4; grid-row: 2; justify-self: end; }
+
+  /* Duel : les joueurs connectes d'abord, les regles en dessous et resserrees */
+  .duel-layout { gap: 14px; }
+  .duel-pick { order: -1; }
+  .duel-hero { padding: 14px 16px; text-align: left; }
+  .duel-hero .duel-emblem { display: none; }
+  .duel-rules { gap: 6px; }
+  .duel-rules li { font-size: 14px; gap: 10px; }
+  .duel-rules li .gl { width: 18px; height: 18px; }
+}
